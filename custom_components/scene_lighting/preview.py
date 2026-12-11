@@ -23,6 +23,7 @@ from .labels import LightProfile, counts_as_warm_on, profile_from_hass, scene_le
 from .painters.area import bound_overrides
 from .painters.scene import boosted_brightness
 from .resolvers import resolve_scene_preset, resolve_wled_preset, resolve_wled_scene_effect, wled_role_key
+from .state import layer as area_state
 from .wled import PIN_BRIGHTNESS, role_configs
 
 KIND_MASTER = "wled_master"
@@ -68,7 +69,7 @@ def _adaptive(
     overrides = {f"{k}_override": v for k, v in row.items()}
     read = lambda entity_id: states(hass, entity_id)  # noqa: E731
     try:
-        bounds = resolve_bounds(settings, area, overrides, read)
+        bounds = resolve_bounds(settings, area, overrides, lambda e: area_state.read(hass, e))
     except ValueError as err:
         return {"error": str(err)}
     sun = sun_position(settings, read)

@@ -15,7 +15,18 @@ from typing import Any
 
 from ..art import STYLES
 from ..colour import DEFAULT_GAMMA, DEFAULT_GREEN_GAIN
-from ..const import COMPUTED_MOODS, ROLES, SECTION_DEFAULTS, SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES, SECTIONS
+from ..const import (
+    BACKEND_HELPERS,
+    BACKENDS,
+    COMPUTED_MOODS,
+    ROLES,
+    SECTION_AREAS,
+    SECTION_DEFAULTS,
+    SECTION_MOODS,
+    SECTION_SCENES,
+    SECTION_WLED_ROLES,
+    SECTIONS,
+)
 
 
 class CatalogueError(ValueError):
@@ -938,6 +949,52 @@ class PanelSettings:
 
 
 @dataclass(slots=True)
+class StateSettings:
+    """Where per-area state lives and how long overrides last.
+
+    - `backend`: `helpers` reads and writes the house helpers, `mirror` keeps
+      the integration's entities and the helpers in step, `entities` uses the
+      integration's entities alone and runs the jobs in `state.jobs`.
+    - A keep override ends `keep_expiry_minutes` after it was set, and after
+      its zone has been vacant for the vacancy minutes.
+    - A mood picked without a scene waits `scene_pick_timeout` seconds for a
+      scene, then takes the mood's first scene.
+    """
+
+    backend: str = BACKEND_HELPERS
+    keep_expiry_minutes: int = 180
+    keep_off_vacancy_minutes: int = 3
+    keep_on_vacancy_minutes: int = 15
+    scene_pick_timeout: int = 120
+
+    FIELDS = ("backend", "keep_expiry_minutes", "keep_off_vacancy_minutes", "keep_on_vacancy_minutes", "scene_pick_timeout")
+
+    @classmethod
+    def from_dict(cls, raw: Any, path: str) -> StateSettings:
+        raw = _mapping(raw, path)
+        _no_extra(raw, cls.FIELDS, path)
+        backend = raw.get("backend", BACKEND_HELPERS)
+        if backend not in BACKENDS:
+            raise CatalogueError(f"{path}.backend", f"expected one of {', '.join(BACKENDS)}, got {backend!r}")
+        return cls(
+            backend=backend,
+            keep_expiry_minutes=_int(raw.get("keep_expiry_minutes", 180), f"{path}.keep_expiry_minutes", 1, 10080),
+            keep_off_vacancy_minutes=_int(raw.get("keep_off_vacancy_minutes", 3), f"{path}.keep_off_vacancy_minutes", 1, 1440),
+            keep_on_vacancy_minutes=_int(raw.get("keep_on_vacancy_minutes", 15), f"{path}.keep_on_vacancy_minutes", 1, 1440),
+            scene_pick_timeout=_int(raw.get("scene_pick_timeout", 120), f"{path}.scene_pick_timeout", 1, 3600),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "keep_expiry_minutes": self.keep_expiry_minutes,
+            "keep_off_vacancy_minutes": self.keep_off_vacancy_minutes,
+            "keep_on_vacancy_minutes": self.keep_on_vacancy_minutes,
+            "scene_pick_timeout": self.scene_pick_timeout,
+        }
+
+
+@dataclass(slots=True)
 class Defaults:
     """Catalogue-wide settings: default WLED roles, PAL sources, LUT constants and house facts.
 
@@ -953,12 +1010,17 @@ class Defaults:
     sleep: SleepSettings | None = None
     area_state: AreaStateSettings | None = None
     panel: PanelSettings | None = None
+    state: StateSettings | None = None
 
-    FIELDS = ("wled_roles", "adaptive", "lut", "areas", "pipeline", "sleep", "area_state", "panel")
+    FIELDS = ("wled_roles", "adaptive", "lut", "areas", "pipeline", "sleep", "area_state", "panel", "state")
 
     @property
     def sleep_or_default(self) -> SleepSettings:
         return self.sleep if self.sleep is not None else SleepSettings()
+
+    @property
+    def state_or_default(self) -> StateSettings:
+        return self.state if self.state is not None else StateSettings()
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> Defaults:
@@ -973,6 +1035,7 @@ class Defaults:
             sleep=None if raw.get("sleep") is None else SleepSettings.from_dict(raw["sleep"], f"{path}.sleep"),
             area_state=None if raw.get("area_state") is None else AreaStateSettings.from_dict(raw["area_state"], f"{path}.area_state"),
             panel=None if raw.get("panel") is None else PanelSettings.from_dict(raw["panel"], f"{path}.panel"),
+            state=None if raw.get("state") is None else StateSettings.from_dict(raw["state"], f"{path}.state"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -990,12 +1053,131 @@ class Defaults:
             out["area_state"] = self.area_state.to_dict()
         if self.panel is not None:
             out["panel"] = self.panel.to_dict()
+        if self.state is not None:
+            out["state"] = self.state.to_dict()
         return out
+
+
+# --- Lighting areas --------------------------------------------------------------
+
+BOUND_KEYS = AdaptiveSettings.BOUNDS
+_AREA_KEY = re.compile(r"^[a-z0-9_]+$")
+
+
+def _area_key(value: Any, path: str) -> str:
+    value = _str(value, path)
+    if not _AREA_KEY.match(value):
+        raise CatalogueError(path, f"{value!r} is not a key of lower-case letters, digits and underscores")
+    return value
+
+
+@dataclass(slots=True)
+class LightingArea:
+    """One lighting area: a scene domain with one mood and scene, over one or more HA areas.
+
+    Each HA area in `ha_areas` is a zone with its own lighting state, keep
+    overrides and Adaptive bounds. `presence` and `lux` name each zone's
+    sources. `lux_threshold` is the starting value of the area's threshold.
+    `sleep` offers the Sleep scene under the Adaptive mood.
+
+    `legacy` names the house helpers that held this state before. The
+    `helpers` backend ignores it and keeps its templates; `mirror` keeps
+    these helpers in step; the migration tools read them.
+    """
+
+    name: str
+    ha_areas: list[str]
+    presence: dict[str, list[str]] = field(default_factory=dict)
+    lux: dict[str, str] = field(default_factory=dict)
+    lux_threshold: float | int = 0
+    sleep: bool = True
+    legacy: dict[str, Any] = field(default_factory=dict)
+
+    FIELDS = ("name", "ha_areas", "presence", "lux", "lux_threshold", "sleep", "legacy")
+    LEGACY_SINGLE = ("mood", "scene", "lux_threshold", "pre_sleep")
+    LEGACY_ZONED = ("trackers", "keep_on", "keep_off")
+    LEGACY = (*LEGACY_SINGLE, *LEGACY_ZONED, "bounds")
+
+    @classmethod
+    def from_dict(cls, raw: Any, path: str) -> LightingArea:
+        raw = _mapping(raw, path)
+        _no_extra(raw, cls.FIELDS, path)
+        for required in ("name", "ha_areas"):
+            if required not in raw:
+                raise CatalogueError(path, f"missing {required}")
+        zones = _list_of(raw["ha_areas"], f"{path}.ha_areas", _area_key)
+        if not zones:
+            raise CatalogueError(f"{path}.ha_areas", "needs at least one area")
+        if len(set(zones)) != len(zones):
+            raise CatalogueError(f"{path}.ha_areas", "lists an area twice")
+
+        def zoned(name: str, value: Any, check: Any) -> dict[str, Any]:
+            value = dict(_mapping(value, f"{path}.{name}"))
+            stray = [z for z in value if z not in zones]
+            if stray:
+                raise CatalogueError(f"{path}.{name}", f"names {', '.join(stray)}, which is not in ha_areas")
+            return {z: check(value[z], f"{path}.{name}.{z}") for z in zones if z in value}
+
+        legacy = dict(_mapping(raw.get("legacy", {}), f"{path}.legacy"))
+        _no_extra(legacy, cls.LEGACY, f"{path}.legacy")
+        at = f"{path}.legacy"
+        checked: dict[str, Any] = {k: _entity(legacy[k], f"{at}.{k}") for k in cls.LEGACY_SINGLE if legacy.get(k)}
+        for name in cls.LEGACY_ZONED:
+            if name in legacy:
+                checked[name] = zoned(f"legacy.{name}", legacy[name], _entity)
+
+        def bounds(value: Any, p: str) -> dict[str, str]:
+            value = dict(_mapping(value, p))
+            _no_extra(value, BOUND_KEYS, p)
+            return {k: _entity(value[k], f"{p}.{k}") for k in BOUND_KEYS if k in value}
+
+        if "bounds" in legacy:
+            checked["bounds"] = zoned("legacy.bounds", legacy["bounds"], bounds)
+        return cls(
+            name=_str(raw["name"], f"{path}.name"),
+            ha_areas=zones,
+            presence=zoned("presence", raw.get("presence", {}), lambda v, p: _list_of(v, p, _entity)),
+            lux=zoned("lux", raw.get("lux", {}), _entity),
+            lux_threshold=_number(raw.get("lux_threshold", 0), f"{path}.lux_threshold", 0, 100000),
+            sleep=_bool(raw.get("sleep", True), f"{path}.sleep"),
+            legacy=checked,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": self.name, "ha_areas": list(self.ha_areas)}
+        if self.presence:
+            out["presence"] = {z: list(v) for z, v in self.presence.items()}
+        if self.lux:
+            out["lux"] = dict(self.lux)
+        out["lux_threshold"] = self.lux_threshold
+        out["sleep"] = self.sleep
+        if self.legacy:
+            legacy: dict[str, Any] = {k: self.legacy[k] for k in self.LEGACY_SINGLE if k in self.legacy}
+            for name in self.LEGACY_ZONED:
+                if name in self.legacy:
+                    legacy[name] = dict(self.legacy[name])
+            if "bounds" in self.legacy:
+                legacy["bounds"] = {z: dict(v) for z, v in self.legacy["bounds"].items()}
+            out["legacy"] = legacy
+        return out
+
+
+def check_areas(areas: Mapping[str, LightingArea]) -> None:
+    """Each HA area belongs to one lighting area, and no area key names another area's zone."""
+    owner: dict[str, str] = {}
+    for key, area in areas.items():
+        for zone in area.ha_areas:
+            if zone in owner:
+                raise CatalogueError(f"{SECTION_AREAS}.{key}.ha_areas", f"{zone} already belongs to {owner[zone]}")
+            owner[zone] = key
+    for key in areas:
+        if key in owner and owner[key] != key:
+            raise CatalogueError(f"{SECTION_AREAS}.{key}", f"the key names an area of {owner[key]}")
 
 
 # --- Whole catalogue -----------------------------------------------------------
 
-RECORD_TYPES: dict[str, type] = {SECTION_MOODS: Mood, SECTION_SCENES: Scene, SECTION_WLED_ROLES: RoleSet}
+RECORD_TYPES: dict[str, type] = {SECTION_MOODS: Mood, SECTION_SCENES: Scene, SECTION_WLED_ROLES: RoleSet, SECTION_AREAS: LightingArea}
 
 # Defaults behave as a section of named records.
 
@@ -1008,6 +1190,7 @@ DEFAULT_RECORD_TYPES: dict[str, Any] = {
     "sleep": SleepSettings,
     "area_state": AreaStateSettings,
     "panel": PanelSettings,
+    "state": StateSettings,
 }
 
 
@@ -1019,6 +1202,7 @@ class Catalogue:
     scenes: dict[str, Scene] = field(default_factory=dict)
     wled_roles: dict[str, RoleSet] = field(default_factory=dict)
     defaults: Defaults = field(default_factory=Defaults)
+    areas: dict[str, LightingArea] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, raw: Any) -> Catalogue:
@@ -1029,6 +1213,7 @@ class Catalogue:
             scenes=parse_section(SECTION_SCENES, raw.get(SECTION_SCENES, {})),
             wled_roles=parse_section(SECTION_WLED_ROLES, raw.get(SECTION_WLED_ROLES, {})),
             defaults=Defaults.from_dict(raw.get(SECTION_DEFAULTS, {}), SECTION_DEFAULTS),
+            areas=parse_section(SECTION_AREAS, raw.get(SECTION_AREAS, {})),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1040,12 +1225,22 @@ class Catalogue:
         return {key: record.to_dict() for key, record in getattr(self, section).items()}
 
 
+def _area_section_key(key: Any, path: str) -> str:
+    return _area_key(key, f"{path}.{key}")
+
+
+_KEY_CHECKS: dict[str, Any] = {SECTION_WLED_ROLES: role_key, SECTION_AREAS: _area_section_key}
+
+
 def parse_section(section: str, raw: Any) -> dict[str, Any]:
-    """Validate one keyed section: moods, scenes or wled_roles."""
+    """Validate one keyed section: moods, scenes, wled_roles or areas."""
     raw = _mapping({} if raw is None else raw, section)
     record_type = RECORD_TYPES[section]
-    check = role_key if section == SECTION_WLED_ROLES else _key
-    return {check(key, section): record_type.from_dict(value, f"{section}.{key}") for key, value in raw.items()}
+    check = _KEY_CHECKS.get(section, _key)
+    records = {check(key, section): record_type.from_dict(value, f"{section}.{key}") for key, value in raw.items()}
+    if section == SECTION_AREAS:
+        check_areas(records)
+    return records
 
 
 def parse_record(section: str, key: str, raw: Any) -> Any:
@@ -1056,5 +1251,13 @@ def parse_record(section: str, key: str, raw: Any) -> Any:
         return DEFAULT_RECORD_TYPES[key].from_dict(raw, f"{section}.{key}")
     if section not in RECORD_TYPES:
         raise CatalogueError(section, "unknown section")
-    check = role_key if section == SECTION_WLED_ROLES else _key
+    check = _KEY_CHECKS.get(section, _key)
     return RECORD_TYPES[section].from_dict(raw, f"{section}.{check(key, section)}")
+
+
+def computed_scenes(catalogue: Catalogue) -> list[str]:
+    """Scenes the painters compute: those of computed moods and those with a bounds row."""
+    names = [s for mood in COMPUTED_MOODS if mood in catalogue.moods for s in catalogue.moods[mood].scenes]
+    if catalogue.defaults.areas is not None:
+        names += [s for s in catalogue.defaults.areas.preset_bounds if s not in names]
+    return names

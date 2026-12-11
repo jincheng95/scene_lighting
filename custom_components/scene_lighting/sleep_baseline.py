@@ -50,6 +50,7 @@ from .decisions import decision_log, in_flight, note_branch, note_read, recordin
 from .hassview import is_state, states
 from .labels import profile_from_hass
 from .painters.area import bound_overrides
+from .state import layer as area_state
 from .tasks import spawn
 
 SERVICE = "sleep_baseline"
@@ -72,7 +73,7 @@ def sleeping(hass: HomeAssistant, catalogue: Catalogue, area: str) -> bool:
     """The area's mood helper reads Adaptive and its scene helper reads Sleep."""
     sleep = catalogue.defaults.sleep_or_default
     mood, scene = sleep.helper("mood", area), sleep.helper("scene", area)
-    return bool(mood and scene) and is_state(hass, mood, MOOD_ADAPTIVE) and is_state(hass, scene, SCENE_SLEEP)
+    return bool(mood and scene) and area_state.is_on(hass, mood, MOOD_ADAPTIVE) and area_state.is_on(hass, scene, SCENE_SLEEP)
 
 
 def baseline_plan(hass: HomeAssistant, catalogue: Catalogue, area: str, light: str) -> list[Any]:
@@ -87,7 +88,7 @@ def baseline_plan(hass: HomeAssistant, catalogue: Catalogue, area: str, light: s
         "k_max_override": row["k_max"],
     }
     settings = catalogue.defaults.adaptive
-    bounds = resolve_bounds(settings, area, overrides, lambda e: states(hass, e))
+    bounds = resolve_bounds(settings, area, overrides, lambda e: area_state.read(hass, e))
     sun = sun_position(settings, lambda e: states(hass, e))
     profiles = {light: profile_from_hass(hass, light)}
     return plan_adaptive_paint(

@@ -5,7 +5,13 @@ files in `.../cache/`. A file name is a slug of the scene name plus a short
 hash of the exact name, so no caller string ever becomes a path.
 
 Everything here that touches the disk or Pillow blocks, so callers run it in
-the executor. The plan and match functions are pure.
+the executor. The plan and match functions are pure. Pillow loads only
+inside the functions that use it; without it they raise `ImportError` and
+wave art still serves.
+
+Derived files are made when a photo arrives or its crop changes, one render
+at a time behind `RENDER_LOCK`. Writes go through a unique temporary file,
+so two writers never share one.
 """
 
 from __future__ import annotations
@@ -18,13 +24,12 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
+import threading
 import unicodedata
 
-from PIL import Image, ImageOps, UnidentifiedImageError
-
 from .art import ART_VERSION, DEFAULT_KELVIN, kelvin_palette, render
-from .catalogue.schema import IMAGE_AUTO, IMAGE_WAVES, Catalogue, ImageSetting, PanelSettings
-from .const import COMPUTED_MOODS
+from .catalogue.schema import IMAGE_AUTO, IMAGE_WAVES, Catalogue, ImageSetting, PanelSettings, computed_scenes
 
 # Served sizes. `thumb` is the panel's 262 x 174 tile at 2x; `hero` is a 16:9
 # banner; `full` is the whole photo scaled to fit FULL_EDGE, for the focal picker.
@@ -48,6 +53,8 @@ WEBP_QUALITY = 82
 
 FOLDER_EXTS = {".jpg": 0, ".jpeg": 0, ".png": 0, ".webp": 1}
 THUMB_FOLDER = "thumbnail"
+
+RENDER_LOCK = threading.Lock()
 
 
 class ImageRejected(ValueError):
@@ -74,14 +81,6 @@ class ImagePlan:
     @property
     def wants_photo(self) -> bool:
         return self.mode != IMAGE_WAVES
-
-
-def computed_scenes(catalogue: Catalogue) -> list[str]:
-    """Scenes the painters compute: those of computed moods and those with a bounds row."""
-    names = [s for mood in COMPUTED_MOODS if mood in catalogue.moods for s in catalogue.moods[mood].scenes]
-    if catalogue.defaults.areas is not None:
-        names += [s for s in catalogue.defaults.areas.preset_bounds if s not in names]
-    return names
 
 
 def known_scenes(catalogue: Catalogue) -> list[str]:
@@ -181,9 +180,14 @@ def photo_stamps(root: Path) -> dict[str, str]:
 
 def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def clear_cache(root: Path, name: str) -> None:
@@ -223,6 +227,8 @@ def clean_image(data: bytes) -> tuple[bytes, str]:
     EXIF orientation is applied first. An image with transparency stays PNG;
     any other becomes JPEG. Returns the bytes and the file extension.
     """
+    from PIL import Image, ImageOps, UnidentifiedImageError  # noqa: PLC0415
+
     if len(data) > MAX_UPLOAD_BYTES:
         raise ImageRejected("too_large", f"the file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
     try:
@@ -260,6 +266,8 @@ def cover_box(src_w: int, src_h: int, dst_w: int, dst_h: int, focal: tuple[float
 
 def render_photo(src: Path, size: str, focal: tuple[float, float]) -> bytes:
     """A stored photo at one served size, as WebP."""
+    from PIL import Image  # noqa: PLC0415
+
     with Image.open(src) as img:
         if size == FULL:
             img.draft(None, (FULL_EDGE, FULL_EDGE))
@@ -281,29 +289,66 @@ def render_photo(src: Path, size: str, focal: tuple[float, float]) -> bytes:
 # --- Executor jobs ----------------------------------------------------------------
 
 
-def load_image(root: Path, plan: ImagePlan, size: str) -> tuple[bytes, str, str]:
-    """Body, content type and revision for one served image. Derived photos are cached on disk."""
+Served = tuple[bytes, str, str]
+
+
+def _derived(root: Path, plan: ImagePlan, src: Path, size: str) -> tuple[Path, str]:
+    rev = revision(plan, photo_stamp(src))
+    return root / CACHE / f"{file_stem(plan.name)}-{size}-{rev}.webp", rev
+
+
+def read_image(root: Path, plan: ImagePlan, size: str) -> Served | None:
+    """Body, content type and revision of what is ready to serve, or None when a derived photo is missing.
+
+    Wave art is drawn here; a photo is only read, never rendered.
+    """
     src = find_photo(root, plan.name) if plan.wants_photo else None
     if src is None:
         return wave_svg(plan, size).encode(), "image/svg+xml", revision(plan, None)
-    rev = revision(plan, photo_stamp(src))
-    stem = file_stem(plan.name)
-    cached = root / CACHE / f"{stem}-{size}-{rev}.webp"
-    if cached.is_file():
+    cached, rev = _derived(root, plan, src, size)
+    try:
         return cached.read_bytes(), "image/webp", rev
-    data = render_photo(src, size, plan.focal)
-    for old in (root / CACHE).glob(f"{stem}-{size}-*.webp"):
-        old.unlink(missing_ok=True)
-    _write(cached, data)
-    return data, "image/webp", rev
+    except FileNotFoundError:
+        return None
+
+
+def render_image(root: Path, plan: ImagePlan, size: str) -> Served:
+    """Make one derived photo, unless another render made it first. One render runs at a time."""
+    with RENDER_LOCK:
+        if (ready := read_image(root, plan, size)) is not None:
+            return ready
+        src = find_photo(root, plan.name)
+        if src is None:
+            return wave_svg(plan, size).encode(), "image/svg+xml", revision(plan, None)
+        cached, rev = _derived(root, plan, src, size)
+        data = render_photo(src, size, plan.focal)
+        stem = file_stem(plan.name)
+        for old in (root / CACHE).glob(f"{stem}-{size}-*.webp"):
+            if old != cached:
+                old.unlink(missing_ok=True)
+        _write(cached, data)
+        return data, "image/webp", rev
+
+
+def load_image(root: Path, plan: ImagePlan, size: str) -> Served:
+    """What to serve for one size, rendering a missing derived photo."""
+    return read_image(root, plan, size) or render_image(root, plan, size)
+
+
+def render_sizes(root: Path, plan: ImagePlan) -> None:
+    """Make every derived size of a scene's photo that is not made yet. Wave art needs none."""
+    if plan.wants_photo and find_photo(root, plan.name) is not None:
+        for size in SIZE_NAMES:
+            render_image(root, plan, size)
 
 
 def save_photo(root: Path, plan: ImagePlan, data: bytes) -> str:
-    """Validate, clean and store an upload as the scene's photo. Returns the new revision."""
+    """Validate, clean and store an upload as the scene's photo, then make its sizes. Returns the new revision."""
     clean, ext = clean_image(data)
     delete_photo(root, plan.name)
     path = root / ORIGINALS / f"{file_stem(plan.name)}{ext}"
     _write(path, clean)
+    render_sizes(root, plan)
     return revision(plan, photo_stamp(path))
 
 

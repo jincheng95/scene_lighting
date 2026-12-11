@@ -96,6 +96,41 @@ export function focalFromPoint(x, y, boxW, boxH, natW, natH) {
   return [round(fx), round(fy)];
 }
 
+// Arrow keys move the focal point by 5 % of the image, or 1 % with Shift.
+// Null for any other key.
+
+export const FOCAL_STEP = 0.05;
+export const FOCAL_FINE_STEP = 0.01;
+const FOCAL_KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+const clampFocal = (v) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
+
+export function nudgeFocal(focal, key, fine) {
+  const move = FOCAL_KEYS[key];
+  if (!move) return null;
+  const step = fine ? FOCAL_FINE_STEP : FOCAL_STEP;
+  return [clampFocal(focal[0] + move[0] * step), clampFocal(focal[1] + move[1] * step)];
+}
+
+// The focal point as whole percents for the number inputs, and back.
+// An empty or non-numeric field keeps the current value.
+
+export function focalPercent(focal) {
+  return [Math.round(focal[0] * 100), Math.round(focal[1] * 100)];
+}
+
+export function focalFromPercent(focal, axis, text) {
+  const value = Number.parseFloat(text);
+  if (!Number.isFinite(value)) return focal;
+  const next = [...focal];
+  next[axis] = clampFocal(value / 100);
+  return next;
+}
+
+export function focalLabel(focal) {
+  const [x, y] = focalPercent(focal);
+  return `Focal point ${x} % across, ${y} % down. Arrow keys move it; Shift moves it in small steps.`;
+}
+
 // Where the focal marker sits in that box, in percent of the box.
 
 export function markerPosition(focal, boxW, boxH, natW, natH) {

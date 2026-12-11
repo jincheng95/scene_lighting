@@ -1,7 +1,7 @@
 // Scenes: browse moods and their scenes, search, filter by source, and open
 // one in the editor. A computed mood (the server lists them) has no scene
 // records. Its rows show the bounds from defaults.areas.preset_bounds, where
-// 0 or a missing entry leaves the area's own bound, and link to Areas & defaults.
+// 0 or a missing entry leaves the area's own bound, and link to Defaults.
 //
 // Each row shows the scene's served thumbnail: its photo or its wave art.
 // Images and palettes can be hidden; the choice and each mood's collapsed
@@ -164,7 +164,7 @@ export class ScenesView {
       this.thumb(name),
       h("span", { class: "grow" }, name, h("span", { class: "sub" }, text)),
       h("span", { class: "chip" }, "computed"),
-      h("span", { class: "muted" }, "Areas & defaults"),
+      h("span", { class: "muted" }, "Defaults"),
     );
   }
 

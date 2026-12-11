@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from functools import partial
+import math
 from pathlib import Path
 from typing import Any
 
@@ -18,17 +19,24 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 
+from . import calls
 from .art import STYLES
 from .catalogue import CatalogueChanged, CatalogueError, CatalogueStore
-from .catalogue.help import defaults_help
+from .catalogue.help import areas_help, defaults_help
 from .catalogue.schema import IMAGE_MODES, IMAGE_WAVES, SCENE_SOURCES
 from .catalogue.yaml_io import is_empty
 from .const import COMPUTED_MOODS, DOMAIN, SECTION_SCENES, SECTIONS
 from .decisions import decision_log
-from .image_http import image_root
+from .image_http import image_root, prerender
 from .images import SIZES, ImagePlan, delete_photo, import_folder, list_images, plan_for, rename_photo, wave_svg
 from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, entity_labels, label_classes, label_groups, label_state, profile_from_hass, relabel
+from .painters.area import tracker_parts
 from .preview import preview
+from .state import layer_of
+from .state.jobs import remembered
+from .state.slots import BOUND, BOUND_KEYS, KEEPS, LUX_THRESHOLD, NUMBER_RANGES, Slot
+from .state_services import inputs
+from .steps import Run
 
 PREFIX = f"{DOMAIN}/catalogue"
 WLED_PLATFORM = "wled"
@@ -69,6 +77,9 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_images_delete,
         ws_images_import,
         ws_images_preview,
+        ws_areas_state,
+        ws_areas_set,
+        ws_areas_pick,
     ):
         websocket_api.async_register_command(hass, handler)
 
@@ -86,7 +97,11 @@ def ws_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
     sections = [msg["section"]] if "section" in msg else list(SECTIONS)
     result = {**{s: store.catalogue.section_dict(s) for s in sections}, "computed_moods": list(COMPUTED_MOODS)}
     if "section" not in msg:
-        result |= {"defaults_help": defaults_help(), "scene_sources": [{"value": v, "title": t} for v, t in SCENE_SOURCES]}
+        result |= {
+            "defaults_help": defaults_help(),
+            "areas_help": areas_help(),
+            "scene_sources": [{"value": v, "title": t} for v, t in SCENE_SOURCES],
+        }
     connection.send_result(msg["id"], result)
 
 
@@ -115,14 +130,17 @@ def ws_get(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg:
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Add or replace one record. The change is live at once."""
+    """Add or replace one record. The change is live at once. A scene whose image setting changed gets its photo sizes made anew."""
     if (store := _store(hass, connection, msg)) is None:
         return
+    before = store.get(msg["section"], msg["key"])
     try:
         record = await store.async_set(msg["section"], msg["key"], msg["record"])
     except CatalogueError as err:
         connection.send_error(msg["id"], ERR_INVALID, str(err))
         return
+    if msg["section"] == SECTION_SCENES and (before or {}).get("image") != record.get("image"):
+        prerender(hass, store, msg["key"])
     connection.send_result(msg["id"], {"key": msg["key"], "record": record})
 
 
@@ -150,16 +168,48 @@ async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnect
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_rename(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Rename a scene in its record, moods, role keys and randomizer entry. Its photo moves with it."""
+    """Rename a scene in its record, moods, role keys, bounds rows and randomizer entry. Its photo moves with it.
+
+    A scene that an area holds now, in its scene, a tracker or its pre-sleep
+    memory, keeps its name. The photo moves first and moves back when the
+    catalogue refuses the change.
+    """
     if (store := _store(hass, connection, msg)) is None:
         return
+    old, new = msg["key"], msg["new_key"]
     try:
-        record = await store.async_rename_scene(msg["key"], msg["new_key"])
+        store.check_rename(old, new)
+        _check_unheld(hass, old)
     except CatalogueError as err:
         connection.send_error(msg["id"], ERR_INVALID, str(err))
         return
-    await hass.async_add_executor_job(rename_photo, image_root(hass), msg["key"], msg["new_key"])
-    connection.send_result(msg["id"], {"key": msg["new_key"], "record": record})
+    root = image_root(hass)
+    moved = await hass.async_add_executor_job(rename_photo, root, old, new)
+    try:
+        record = await store.async_rename_scene(old, new)
+    except Exception as err:
+        if moved:
+            await hass.async_add_executor_job(rename_photo, root, new, old)
+        if not isinstance(err, CatalogueError):
+            raise
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    if moved:
+        prerender(hass, store, new)
+    connection.send_result(msg["id"], {"key": new, "record": record})
+
+
+def _check_unheld(hass: HomeAssistant, scene: str) -> None:
+    """Raise `CatalogueError` naming the first area whose state holds the scene."""
+    layer = layer_of(hass)
+    for key, area in layer.catalogue.areas.items():
+        shown = inputs(hass, layer, key, list(area.ha_areas))
+        held = [("scene", shown["scene"]), ("pre-sleep memory", remembered(shown["pre_sleep"]))]
+        held += [(f"{zone} tracker", tracker_parts(z["tracker"])) for zone, z in shown["zones"].items()]
+        for where, value in held:
+            name = value[1] if isinstance(value, tuple) else value
+            if name == scene:
+                raise CatalogueError(f"{SECTION_SCENES}.{scene}", f"area {key} holds this scene in its {where}; pick another scene there first")
 
 
 @websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/export"})
@@ -200,6 +250,104 @@ async def ws_import(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         connection.send_error(msg["id"], ERR_INVALID, str(err))
         return
     connection.send_result(msg["id"], {"diff": changes, "changed": not is_empty(changes), "applied": not msg["dry_run"], "revision": rev})
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/areas/state"})
+@websocket_api.require_admin
+@callback
+def ws_areas_state(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Live state of every lighting area: the controller inputs plus override times and published entities."""
+    if _store(hass, connection, msg) is None:
+        return
+    layer = layer_of(hass)
+    areas = {}
+    for key, area in layer.catalogue.areas.items():
+        row = inputs(hass, layer, key, list(area.ha_areas))
+        for zone, shown in row["zones"].items():
+            shown["keeps"] = {kind: layer.meta.get(Slot(kind, key, zone).key, {}) for kind in KEEPS}
+            shown["bounds"] = {b: layer.read(layer.id_for(Slot(BOUND, key, zone, b))) for b in BOUND_KEYS}
+        areas[key] = row
+    entities = {slot.key: entity_id for slot, entity_id in layer.entity_of.items()}
+    connection.send_result(
+        msg["id"],
+        {"backend": layer.backend, "areas": areas, "entities": entities, "mirror_diff": layer.mirror_view(), "keep_expiry_minutes": layer.settings.keep_expiry_minutes},
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/areas/set",
+        probatio.Required("area"): str,
+        probatio.Required("kind"): probatio.In((*KEEPS, BOUND, LUX_THRESHOLD)),
+        probatio.Optional("zone", default=""): str,
+        probatio.Optional("name", default=""): probatio.In(("", *BOUND_KEYS)),
+        probatio.Required("value"): probatio.Any(str, int, float, bool),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_areas_set(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Write one keep override, bound or threshold through the state layer."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    layer = layer_of(hass)
+    area = layer.catalogue.areas.get(msg["area"])
+    zoned = msg["kind"] != LUX_THRESHOLD
+    if area is None or (zoned and msg["zone"] not in area.ha_areas) or ((msg["kind"] == BOUND) != bool(msg["name"])):
+        connection.send_error(msg["id"], ERR_INVALID, "Unknown area, zone or bound")
+        return
+    slot = Slot(msg["kind"], msg["area"], msg["zone"] if zoned else "", msg["name"])
+    ref = layer.id_for(slot)
+    if not ref:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, f"{slot.key} has no helper under the helpers backend")
+        return
+    try:
+        value = _area_value(slot, msg["value"])
+    except ValueError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    run = Run(hass, connection.context(msg), store.catalogue)
+    if slot.kind in KEEPS:
+        await layer.write_keep(run, slot, value == "on", source="panel")
+    else:
+        await layer.write(run, ref, value, source="panel")
+    connection.send_result(msg["id"], {"key": slot.key, "value": layer.read(ref)})
+
+
+def _area_value(slot: Slot, value: Any) -> Any:
+    """A panel value as the slot takes it: `on`/`off` for a keep, a number inside the slot's range otherwise."""
+    if slot.kind in KEEPS:
+        if value in (True, "on"):
+            return "on"
+        if value in (False, "off"):
+            return "off"
+        raise ValueError(f"{slot.key} takes on or off")
+    low, high, _step, _unit = NUMBER_RANGES[slot.name or slot.kind]
+    try:
+        number = float(value) if not isinstance(value, bool) else math.nan
+    except ValueError:
+        number = math.nan
+    if not low <= number <= high:
+        raise ValueError(f"{slot.key} takes a number from {low:g} to {high:g}")
+    return int(number) if number.is_integer() else number
+
+
+@websocket_api.websocket_command(
+    {probatio.Required("type"): f"{DOMAIN}/areas/pick", probatio.Required("area"): str, probatio.Required("mood"): str, probatio.Required("scene"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_areas_pick(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """A user pick of mood and scene for one lighting area, as `set_area_mood_scene` runs it."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    area = store.catalogue.areas.get(msg["area"])
+    if area is None:
+        connection.send_error(msg["id"], ERR_INVALID, "Unknown area")
+        return
+    data = {"area_name": area.ha_areas[0], "mood": msg["mood"], "scene": msg["scene"]}
+    await calls.async_call(hass, DOMAIN, "set_area_mood_scene", data, parent=connection.context(msg))
+    connection.send_result(msg["id"], {"mood": msg["mood"], "scene": msg["scene"]})
 
 
 @websocket_api.websocket_command(

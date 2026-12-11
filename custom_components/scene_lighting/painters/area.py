@@ -41,6 +41,7 @@ from ..labels import (
 from ..resolvers import resolve_scene_preset
 from ..steps import Run
 from .. import wled
+from ..state import layer as area_state
 
 RGB_MODES = ("rgb", "rgbw", "rgbww", "hs", "xy")
 
@@ -161,7 +162,7 @@ class AreaPaint:
         mood = data.get("mood", "")
         preset = data.get("preset", "")
         self.is_resume = mood == "" or preset == ""
-        parts = tracker_parts(states(self.hass, self.tracker))
+        parts = tracker_parts(area_state.read(self.hass, self.tracker))
         self.mood = native(mood) if mood != "" else native(parts[0] if parts else MOOD_ADAPTIVE)
         self.preset = native(preset) if preset != "" else native(parts[1] if parts else SCENE_DEFAULT)
         bound_scene = preset if preset != "" else (parts[1] if parts else SCENE_DEFAULT)

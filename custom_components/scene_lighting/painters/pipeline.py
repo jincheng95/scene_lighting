@@ -14,6 +14,7 @@ from ..decisions import note_branch, note_read
 from ..filters import to_int
 from ..hassview import expand, expanded_ids, label_entities, native, state_attr, states
 from ..labels import LIGHT_NO_AUTO, MAGIC_AREA_GROUP
+from ..state import layer as area_state
 from ..steps import Run
 
 VERIFY_DEFAULT_WAIT = 33
@@ -31,7 +32,7 @@ def watched(run: Run, proxy: Any, tracker: Any) -> list[str]:
     members = list(state_attr(run.hass, proxy, "entity_id") or [])
     ids = [str(e) for e in (tracker, proxy, *members) if e]
     ids += [s.entity_id for s in expand(run.hass, members)]
-    return list(dict.fromkeys(ids))
+    return area_state.watch_ids(run.hass, ids)
 
 
 async def verify_area_lights_off(run: Run, data: Mapping[str, Any]) -> None:
@@ -41,7 +42,7 @@ async def verify_area_lights_off(run: Run, data: Mapping[str, Any]) -> None:
     wait = to_int(data.get("wait_seconds"), VERIFY_DEFAULT_WAIT)
 
     def settled() -> bool:
-        return not still_on(run, proxy, exclude) or not states(hass, tracker).startswith("off/")
+        return not still_on(run, proxy, exclude) or not area_state.read(hass, tracker).startswith("off/")
 
     if not settled():
         done = asyncio.Event()
@@ -61,8 +62,9 @@ async def verify_area_lights_off(run: Run, data: Mapping[str, Any]) -> None:
             unsub()
 
     lit = still_on(run, proxy, exclude)
-    note_read(still_on=lit, tracker=states(hass, tracker))
-    if lit and states(hass, tracker).startswith("off/"):
+    shown = area_state.read(hass, tracker)
+    note_read(still_on=lit, tracker=shown)
+    if lit and shown.startswith("off/"):
         note_branch("log")
         await run.call(
             "system_log",
@@ -79,7 +81,7 @@ async def verify_area_lights_off(run: Run, data: Mapping[str, Any]) -> None:
 async def start_dynamic_scene(run: Run, data: Mapping[str, Any]) -> None:
     """Start the scene preset loop unless the area moved on since dispatch."""
     tracking = data.get("tracking_entity", "")
-    if not (tracking == "" or states(run.hass, tracking) == data.get("expected_tracking", "")):
+    if not (tracking == "" or area_state.read(run.hass, tracking) == data.get("expected_tracking", "")):
         note_branch("zombie guard")
         logging.getLogger(__package__).debug("Dynamic scene for %s dropped; the tracker moved on", tracking)
         return

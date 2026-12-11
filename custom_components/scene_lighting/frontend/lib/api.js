@@ -59,6 +59,24 @@ export class Api {
     return this.ws("decisions/list", payload);
   }
 
+  // --- Lighting areas ---
+
+  areasState() {
+    return this.ws("areas/state");
+  }
+
+  // One keep override, bound or threshold, written through the state layer.
+
+  setAreaSlot(area, kind, zone, name, value) {
+    return this.ws("areas/set", { area, kind, zone, name, value });
+  }
+
+  // A user pick: clears Keep off, and Keep on for Sleep.
+
+  pickScene(area, mood, scene) {
+    return this.ws("areas/pick", { area, mood, scene });
+  }
+
   renameScene(key, newKey) {
     return this.ws("catalogue/rename", { key, new_key: newKey });
   }

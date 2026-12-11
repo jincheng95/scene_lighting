@@ -1,6 +1,6 @@
 """Plain-language help for every `defaults` record, served to the panel.
 
-The panel builds the Areas & defaults forms from this table and holds no
+The panel builds the Defaults forms from this table and holds no
 field prose of its own. Each record has a title, a summary and named
 sections; each field has a path inside the record, a control, a label and
 help text. A section marked `advanced` holds plumbing the owner rarely
@@ -26,7 +26,8 @@ import copy
 from typing import Any
 
 from ..art import STYLES
-from .schema import IMAGE_AUTO, IMAGE_PHOTO, IMAGE_WAVES, LutSettings, PanelSettings, SleepSettings
+from ..const import BACKEND_ENTITIES, BACKEND_HELPERS, BACKEND_MIRROR
+from .schema import IMAGE_AUTO, IMAGE_PHOTO, IMAGE_WAVES, LutSettings, PanelSettings, SleepSettings, StateSettings
 
 
 def _f(path: str, control: str, label: str, help_text: str, **extra: Any) -> dict[str, Any]:
@@ -393,12 +394,79 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             ),
         ],
     },
+    "state": {
+        "title": "Area state",
+        "summary": "Where each lighting area keeps its mood, scene, overrides and state, and how long overrides last.",
+        "sections": [
+            _section(
+                "Storage",
+                [
+                    _f(
+                        "backend",
+                        "select",
+                        "State lives in",
+                        "Helpers keeps today's helper entities. Mirror adds this integration's entities and keeps both in step. Entities drops the helpers and lets the integration run override timers, seasons and the pre-sleep memory.",
+                        options=[
+                            {"value": BACKEND_HELPERS, "title": "Helpers"},
+                            {"value": BACKEND_MIRROR, "title": "Mirror: entities and helpers"},
+                            {"value": BACKEND_ENTITIES, "title": "Entities"},
+                        ],
+                    ),
+                ],
+            ),
+            _section(
+                "Timers",
+                [
+                    _f("keep_expiry_minutes", "number", "Override expiry", "Under Entities, a keep on or keep off override ends this long after it was set. Under Helpers and Mirror the room controllers end it.", min=1, max=10080, step=1, unit="min"),
+                    _f("keep_off_vacancy_minutes", "number", "Keep off ends after vacancy", "Under Entities, keep off ends once every presence sensor of the zone has read off this long. Under Helpers and Mirror the room controllers end it.", min=1, max=1440, step=1, unit="min"),
+                    _f("keep_on_vacancy_minutes", "number", "Keep on ends after vacancy", "Under Entities, keep on ends once every presence sensor of the zone has read off this long. Under Helpers and Mirror the room controllers end it.", min=1, max=1440, step=1, unit="min"),
+                    _f("scene_pick_timeout", "number", "Scene pick wait", "Under Entities, a mood picked alone takes its first scene after this wait. Under Helpers and Mirror the house automations pick it.", min=1, max=3600, step=1, unit="s"),
+                ],
+                help_text="The integration runs these timers under Entities. Under Helpers and Mirror the room controllers still run them.",
+            ),
+        ],
+    },
+}
+
+# Help for a lighting area record, shown in the Areas view.
+
+AREAS_HELP: dict[str, Any] = {
+    "title": "Lighting areas",
+    "summary": "Each lighting area has one mood and scene. Its HA areas are zones, each with its own state, overrides and Adaptive limits.",
+    "sections": [
+        _section(
+            "Area",
+            [
+                _f("name", "text", "Name", "The device name. Entity names start with it."),
+                _f("ha_areas", "lines", "HA areas", "The Home Assistant areas this lighting area covers, one per line."),
+                _f("sleep", "switch", "Offers Sleep", "List the Sleep scene under the Adaptive mood."),
+                _f("lux_threshold", "number", "Starting light threshold", "The threshold an area starts with, before its number entity is set.", min=0, max=10000, step=1, unit="lx"),
+            ],
+        ),
+        _section(
+            "Sources",
+            [
+                _f("presence", "json", "Presence", "Per HA area, the presence sensors whose vacancy ends keep overrides."),
+                _f("lux", "map", "Light sensor", "Per HA area, the illuminance sensor compared with the threshold.", value="text", key_label="HA area", value_label="Sensor"),
+            ],
+        ),
+        _section(
+            "Legacy helpers",
+            [_f("legacy", "json", "Legacy helpers", "The helpers that held this area's state before. Mirror keeps them in step; Entities ignores them; the migration tools read them.")],
+            help_text="Used under Helpers and Mirror. Safe to clear once the house runs on Entities.",
+            advanced=True,
+        ),
+    ],
 }
 
 # A record the panel can start from when the catalogue lacks it. The others
 # have required house facts, so the panel offers a JSON box instead.
 
-_BLANKS = {"lut": LutSettings, "sleep": SleepSettings, "panel": PanelSettings}
+_BLANKS = {"lut": LutSettings, "sleep": SleepSettings, "panel": PanelSettings, "state": StateSettings}
+
+
+def areas_help() -> dict[str, Any]:
+    return copy.deepcopy(AREAS_HELP)
 
 
 def defaults_help() -> dict[str, dict[str, Any]]:

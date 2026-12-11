@@ -13,9 +13,13 @@ import {
   UPLOAD_TYPES,
   effectiveMode,
   effectiveStyle,
+  focalFromPercent,
   focalFromPoint,
+  focalLabel,
   focalOf,
+  focalPercent,
   markerPosition,
+  nudgeFocal,
   objectPosition,
   servesPhoto,
   styleTitle,
@@ -182,16 +186,27 @@ export class ImageCard {
         this.progressEl,
       ),
       this.errorEl,
-      h("span", { class: "help" }, "JPEG, PNG or WebP up to 20 MB. The integration strips metadata and makes the thumb and hero sizes."),
+      h("span", { class: "help" }, "JPEG, PNG or WebP up to 20 MB. The integration strips metadata and makes the thumb, hero and full sizes as the photo arrives."),
     );
   }
 
-  // Click the photo to set the point every crop keeps in view.
+  // Click the photo, use the arrow keys on it, or type percents to set the
+  // point every crop keeps in view.
 
   focalPicker() {
-    const photo = h("img", { src: this.host.ctx.api.imageUrl("full", this.host.name, this.info.revision), alt: "Scene photo", decoding: "async" });
+    const photo = h("img", { src: this.host.ctx.api.imageUrl("full", this.host.name, this.info.revision), alt: "", decoding: "async" });
     const mark = h("span", { class: "focal-mark", hidden: true });
-    const box = h("div", { class: "focal-box", title: "Click to set the focal point" }, photo, mark);
+    const box = h(
+      "div",
+      { class: "focal-box", role: "application", tabindex: 0, "aria-roledescription": "focal point picker", "aria-label": focalLabel(focalOf(this.image())), title: "Click to set the focal point" },
+      photo,
+      mark,
+    );
+    const [x, y] = focalPercent(focalOf(this.image()));
+    const percent = (axis, value, label) =>
+      field(label, h("input", { type: "number", min: 0, max: 100, step: 1, value, onchange: (ev) => apply(focalFromPercent(focalOf(this.image()), axis, ev.target.value)) }));
+    const across = percent(0, x, "Across (%)");
+    const down = percent(1, y, "Down (%)");
     const place = () => {
       if (!photo.naturalWidth) return;
       const pos = markerPosition(focalOf(this.image()), box.clientWidth, box.clientHeight, photo.naturalWidth, photo.naturalHeight);
@@ -199,16 +214,34 @@ export class ImageCard {
       mark.style.top = `${pos.top}%`;
       mark.hidden = false;
     };
+    const apply = (focal) => {
+      this.setImage({ focal });
+      place();
+      box.setAttribute("aria-label", focalLabel(focal));
+      const [px, py] = focalPercent(focal);
+      across.querySelector("input").value = px;
+      down.querySelector("input").value = py;
+      for (const crop of this.el.querySelectorAll("img[data-crop]")) crop.style.objectPosition = objectPosition(focal);
+    };
     photo.addEventListener("load", place);
     box.addEventListener("click", (ev) => {
       const rect = box.getBoundingClientRect();
       const focal = focalFromPoint(ev.clientX - rect.left, ev.clientY - rect.top, rect.width, rect.height, photo.naturalWidth, photo.naturalHeight);
-      if (!focal) return;
-      this.setImage({ focal });
-      place();
-      for (const crop of this.el.querySelectorAll("img[data-crop]")) crop.style.objectPosition = objectPosition(focal);
+      if (focal) apply(focal);
     });
-    return h("div", null, box, h("span", { class: "help" }, "Click the photo to choose the point the thumb and hero crops keep in view. Saves with the scene."));
+    box.addEventListener("keydown", (ev) => {
+      const focal = nudgeFocal(focalOf(this.image()), ev.key, ev.shiftKey);
+      if (!focal) return;
+      ev.preventDefault();
+      apply(focal);
+    });
+    return h(
+      "div",
+      null,
+      box,
+      h("div", { class: "row focal-inputs" }, across, down),
+      h("span", { class: "help" }, "Click the photo, move the point with the arrow keys, or type percents. The thumb and hero crops keep this point in view. Saves with the scene."),
+    );
   }
 
   async upload(file) {

@@ -17,7 +17,24 @@ SECTION_MOODS: Final = "moods"
 SECTION_SCENES: Final = "scenes"
 SECTION_WLED_ROLES: Final = "wled_roles"
 SECTION_DEFAULTS: Final = "defaults"
-SECTIONS: Final = (SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES, SECTION_DEFAULTS)
+SECTION_AREAS: Final = "areas"
+SECTIONS: Final = (SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES, SECTION_DEFAULTS, SECTION_AREAS)
+
+# Where per-area state lives. `helpers` reads and writes the house's helper
+# entities, `mirror` keeps the integration's entities and the helpers in step,
+# `entities` uses the integration's entities alone.
+
+BACKEND_HELPERS: Final = "helpers"
+BACKEND_MIRROR: Final = "mirror"
+BACKEND_ENTITIES: Final = "entities"
+BACKENDS: Final = (BACKEND_HELPERS, BACKEND_MIRROR, BACKEND_ENTITIES)
+
+STATE_STORAGE_KEY: Final = f"{DOMAIN}.area_state"
+STATE_STORAGE_VERSION: Final = 1
+
+# Entity platforms for the per-area entities.
+
+PLATFORMS: Final = ("number", "select", "sensor", "switch")
 
 # WLED segment roles, in the order the role map lists them.
 
@@ -55,6 +72,18 @@ AREA_STATE_SERVICES: Final = {
         "scene_browser_select_occupied",
     )
 }
+
+# Services the controllers call against the integration's area state. No
+# script stands behind them.
+
+STATE_SERVICES: Final = (
+    "set_area_state",
+    "set_keep_override",
+    "get_area_inputs",
+    "restore_pre_sleep",
+    "get_wled_bookkeeping",
+    "set_wled_bookkeeping",
+)
 
 # Every ported script and its service, for the shims and the engine switch.
 

@@ -18,6 +18,7 @@ from ..decisions import note_branch, note_read
 from ..filters import to_float, to_int
 from ..hassview import area_entities, label_entities, native, state_attr, states
 from ..labels import LIGHT_NO_ADAPTIVE, LIGHT_NO_AUTO, MAGIC_AREA_GROUP, MATTER, profile_from_hass
+from ..state import layer as area_state
 from ..steps import Run, required
 
 
@@ -26,7 +27,7 @@ async def paint_adaptive(run: Run, data: Mapping[str, Any]) -> None:
     hass = run.hass
     settings: AdaptiveSettings = required(run.catalogue.defaults.adaptive, "adaptive")
     area = data.get("area_id")
-    bounds = resolve_bounds(settings, area, data, lambda e: states(hass, e))
+    bounds = resolve_bounds(settings, area, data, lambda e: area_state.read(hass, e))
     sun = sun_position(settings, lambda e: states(hass, e))
     divisor = data.get("bri_divisor", 1)
     target_bri = target_brightness(sun, bounds, divisor, data.get("bri_clamp_min", 0), data.get("bri_clamp_max", 100))

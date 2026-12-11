@@ -72,7 +72,7 @@ class Run:
             target = None if entities is None else self.target(entities)
             await calls.async_call(self.hass, domain, service, data, parent=self.parent, target=target)
 
-        await self._guard(action(), coe)
+        await guard(action(), coe)
 
     async def step(self, name: str, data: dict[str, Any], *, coe: bool = False) -> None:
         """Hand a pipeline step to its route and wait for it."""
@@ -91,14 +91,15 @@ class Run:
     async def delay(self, seconds: float) -> None:
         await asyncio.sleep(seconds)
 
-    @staticmethod
-    async def _guard(action: Awaitable[Any], coe: bool) -> None:
-        try:
-            await action
-        except Exception as err:
-            if not coe or isinstance(err, CONFIGURATION_ERRORS):
-                raise
-            _LOGGER.warning("Continuing after a failed step: %s", err)
+
+async def guard(action: Awaitable[Any], coe: bool) -> None:
+    """Await a step with the script engine's `continue_on_error` rule."""
+    try:
+        await action
+    except Exception as err:
+        if not coe or isinstance(err, CONFIGURATION_ERRORS):
+            raise
+        _LOGGER.warning("Continuing after a failed step: %s", err)
 
 
 def required(record: Any, name: str) -> Any:

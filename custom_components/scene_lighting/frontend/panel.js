@@ -6,6 +6,7 @@
 import { Api, errorText } from "./lib/api.js";
 import { h, replace } from "./lib/dom.js";
 import { STYLES } from "./lib/styles.js";
+import { AreasView } from "./views/areas.js";
 import { DecisionsView } from "./views/decisions.js";
 import { DefaultsView } from "./views/defaults.js";
 import { LightsView } from "./views/lights.js";
@@ -22,7 +23,8 @@ const TABS = [
   { id: "editor", title: "Scene editor", View: SceneEditorView },
   { id: "lights", title: "Lights", View: LightsView },
   { id: "preview", title: "Preview", View: PreviewView },
-  { id: "defaults", title: "Areas & defaults", View: DefaultsView },
+  { id: "areas", title: "Areas", View: AreasView },
+  { id: "defaults", title: "Defaults", View: DefaultsView },
   { id: "decisions", title: "Decisions", View: DecisionsView },
   { id: "transfer", title: "Import / export", View: TransferView },
 ];

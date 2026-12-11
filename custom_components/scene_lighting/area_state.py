@@ -1,10 +1,10 @@
 """Area state services: mood and scene picks, override toggles, the randomizer and the scene browser.
 
-Each service replaces one script and takes its fields. The helpers stay the
-state store: the mood and scene selects, the keep_on and keep_off booleans,
-the trackers and the scene browser toggles. The options manager automation
-still repopulates the scene options, so `set_area_mood_scene` keeps the
-script's handshake with it.
+Each service replaces one script and takes its fields. Area state (the mood
+and scene, the keep overrides and the trackers) goes through the state
+layer. Under `helpers` and `mirror` the options manager automation still
+repopulates the scene options, so `set_area_mood_scene` keeps the script's
+handshake with it. Under `entities` the layer sets mood and scene at once.
 
 Steps that the scripts ran as `script.<name>` go through `area_state.routes`,
 so the shim, its run mode and the test spies see the same script calls.
@@ -29,10 +29,12 @@ from homeassistant.util import dt as dt_util
 
 from . import calls
 from .catalogue.schema import AreaStateSettings
-from .const import DOMAIN, MOOD_ADAPTIVE, SCENE_SLEEP
+from .const import BACKEND_ENTITIES, DOMAIN, MOOD_ADAPTIVE, SCENE_SLEEP
 from .decisions import note_branch, note_read
 from .filters import to_float, to_int
 from .hassview import is_state, state_attr, states
+from .state import layer as area_state
+from .state.slots import KEEP_OFF, KEEP_ON, MOOD, SCENE, TRACKER, Slot
 from .steps import Run, required
 from .tasks import spawn
 
@@ -42,6 +44,7 @@ MISSING = ("unknown", "unavailable")
 ON_PREFIXES = ("on/", "glow/")
 INVERT = "invert"
 TIME_FIT = "time_fit"
+BOOLEAN = "input_boolean"
 
 
 def rng(hass: HomeAssistant) -> Any:
@@ -115,14 +118,21 @@ async def set_area_mood_scene(run: Run, data: Mapping[str, Any]) -> None:
 
     # A user pick clears keep_off, and keep_on for Sleep, before any select write.
 
-    if user_pick and row["keep_off"]:
+    held = area_state.managed_slot(run.hass, row["mood"])
+    owned = held is not None and held[0].backend == BACKEND_ENTITIES
+    if user_pick and (row["keep_off"] or owned):
         note_branch("clear keep_off")
-        await run.call("input_boolean", "turn_off", entities=row["keep_off"])
-    if user_pick and scene == SCENE_SLEEP and row["keep_on"]:
+        await clear_keeps(run, row, KEEP_OFF)
+    if user_pick and scene == SCENE_SLEEP and (row["keep_on"] or owned):
         note_branch("clear keep_on")
-        await run.call("input_boolean", "turn_off", entities=row["keep_on"])
+        await clear_keeps(run, row, KEEP_ON)
 
-    if states(run.hass, row["mood"]) != mood:
+    if owned:
+        layer, slot = held
+        note_branch("set mood and scene")
+        layer.set_many([(Slot(MOOD, slot.area), mood), (Slot(SCENE, slot.area), scene)], source="pick")
+        return
+    if area_state.read(run.hass, row["mood"]) != mood:
         note_branch("set mood")
         await run.call("input_select", "select_option", {"option": mood}, entities=row["mood"])
         hass, select = run.hass, row["scene"]
@@ -130,6 +140,17 @@ async def set_area_mood_scene(run: Run, data: Mapping[str, Any]) -> None:
         listed = await wait_for(hass, select, lambda: scene in (state_attr(hass, select, "options") or []), s.handshake_timeout)
         note_read(blanked=blanked, listed=listed)
     await run.call("input_select", "select_option", {"option": scene}, entities=row["scene"])
+
+
+async def clear_keeps(run: Run, row: Mapping[str, Any], kind: str) -> None:
+    """Turn one kind of keep override off for every zone of the row's area."""
+    held = area_state.managed_slot(run.hass, row["mood"])
+    if held is None or held[0].backend != BACKEND_ENTITIES:
+        await run.call("input_boolean", "turn_off", entities=row[kind])
+        return
+    layer, slot = held
+    for zone in layer.catalogue.areas[slot.area].ha_areas:
+        layer.set(Slot(kind, slot.area, zone), "off", source="pick")
 
 
 # --- toggle_light_with_override_booleans ---------------------------------------
@@ -143,33 +164,42 @@ def tracker_of(s: AreaStateSettings, keep_on: str) -> str:
     return s.tracker.format(slug=keep_on[len(head) : len(keep_on) - len(tail)])
 
 
+def zone_tracker(hass: HomeAssistant, s: AreaStateSettings, keep_on: Any) -> str:
+    """The tracker of the zone a keep_on entity belongs to, or ''."""
+    held = area_state.managed_slot(hass, keep_on)
+    if held is not None and held[1].kind == KEEP_ON:
+        layer, slot = held
+        return layer.id_for(Slot(TRACKER, slot.area, slot.zone))
+    return tracker_of(s, str(keep_on))
+
+
 async def toggle_light_with_override_booleans(run: Run, data: Mapping[str, Any]) -> None:
     s, hass = settings(run), run.hass
     keep_on, keep_off = data.get("keep_on_entity"), data.get("keep_off_entity")
     direction = data.get("direction", INVERT)
-    tracker = tracker_of(s, str(keep_on))
-    current = states(hass, tracker) if tracker else "unknown"
+    tracker = zone_tracker(hass, s, keep_on)
+    current = area_state.read(hass, tracker) if tracker else "unknown"
     lights_on = is_state(hass, data.get("light_entity"), STATE_ON)
     rest = current.split("/", 1)[1] if "/" in current else ""
     suffix = rest if ":" in rest else s.default_suffix
-    shown = hass.states.get(tracker) if tracker else None
-    fresh = current not in MISSING and shown is not None and (dt_util.utcnow() - shown.last_changed).total_seconds() < s.tracker_fresh_seconds
+    shown = area_state.changed_at(hass, tracker) if tracker else None
+    fresh = current not in MISSING and shown is not None and (dt_util.utcnow() - shown).total_seconds() < s.tracker_fresh_seconds
     declared_on = current.startswith(ON_PREFIXES) if fresh else lights_on
     want_off = declared_on if direction == INVERT else not lights_on
     note_read(tracker=tracker, current=current, lights_on=lights_on, fresh=fresh, want_off=want_off)
 
     if current not in MISSING and not fresh and lights_on != current.startswith(ON_PREFIXES) and direction == INVERT:
         note_branch("sync tracker")
-        await run.call("input_text", "set_value", {"value": ("on/" if lights_on else "off/") + suffix}, entities=tracker)
+        await area_state.write(run, tracker, ("on/" if lights_on else "off/") + suffix)
 
     if want_off:
         note_branch("keep off")
-        await run.call("input_boolean", "turn_off", entities=keep_on)
-        await run.call("input_boolean", "turn_on", entities=keep_off)
+        await area_state.write(run, keep_on, "off", source="toggle", domain=BOOLEAN)
+        await area_state.write(run, keep_off, "on", source="toggle", domain=BOOLEAN)
     else:
         note_branch("keep on")
-        await run.call("input_boolean", "turn_off", entities=keep_off)
-        await run.call("input_boolean", "turn_on", entities=keep_on)
+        await area_state.write(run, keep_off, "off", source="toggle", domain=BOOLEAN)
+        await area_state.write(run, keep_on, "on", source="toggle", domain=BOOLEAN)
 
 
 # --- randomize_area_scene ------------------------------------------------------
@@ -213,9 +243,9 @@ async def randomize_area_scene(run: Run, data: Mapping[str, Any]) -> None:
     rand, pick = s.randomizer, rng(hass)
     area, mode = data.get("area_name"), data.get("mode")
     row = area_row(s, area)
-    current_mood = states(hass, row["mood"])
-    current_scene = states(hass, row["scene"])
-    listed = state_attr(hass, row["scene"], "options") or []
+    current_mood = area_state.read(hass, row["mood"])
+    current_scene = area_state.read(hass, row["scene"])
+    listed = area_state.options(hass, row["scene"])
     presets = {name: list(mood.scenes) for name, mood in run.catalogue.moods.items()}
 
     # Within the current mood, pick only scenes the scene select lists now.
@@ -223,7 +253,7 @@ async def randomize_area_scene(run: Run, data: Mapping[str, Any]) -> None:
 
     if current_mood in presets:
         presets[current_mood] = [sc for sc in presets[current_mood] if sc in listed] or presets[current_mood]
-    configured = [*rand["base_moods"], *(m for m, toggle in rand["seasonal"].items() if is_state(hass, toggle, STATE_ON))]
+    configured = [*rand["base_moods"], *(m for m, toggle in rand["seasonal"].items() if area_state.is_on(hass, toggle))]
     moods = [m for m in configured if m in presets]
     if unknown := [m for m in configured if m not in presets]:
         note_read(unknown_moods=unknown)

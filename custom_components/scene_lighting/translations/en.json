@@ -24,6 +24,12 @@
     },
     "no_scenes": {
       "message": "No scenes for mood {mood}."
+    },
+    "no_helper": {
+      "message": "No helper holds {slot} under the helpers backend. Add it to the area's legacy block, or switch the backend."
+    },
+    "not_a_helper": {
+      "message": "{entity_id} is not a helper the state layer can write."
     }
   },
   "issues": {
@@ -359,71 +365,319 @@
       "name": "Set area mood and scene",
       "description": "Writes an area's mood and scene helpers with the options manager handshake. Replaces script.set_area_mood_scene.",
       "fields": {
-        "area_name": {"name": "Area", "description": "Area name"},
-        "mood": {"name": "Mood", "description": "Target mood"},
-        "scene": {"name": "Scene", "description": "Target scene within the mood"},
-        "keep_overrides": {"name": "Keep overrides", "description": "True for system callers: leave keep_off and keep_on alone"}
+        "area_name": {
+          "name": "Area",
+          "description": "Area name"
+        },
+        "mood": {
+          "name": "Mood",
+          "description": "Target mood"
+        },
+        "scene": {
+          "name": "Scene",
+          "description": "Target scene within the mood"
+        },
+        "keep_overrides": {
+          "name": "Keep overrides",
+          "description": "True for system callers: leave keep_off and keep_on alone"
+        }
       }
     },
     "toggle_light_with_override_booleans": {
       "name": "Toggle light with override booleans",
       "description": "Flips an area's keep_on and keep_off pair from the light or tracker state. Replaces script.toggle_light_with_override_booleans.",
       "fields": {
-        "light_entity": {"name": "Light", "description": "Light whose state sets the direction"},
-        "keep_on_entity": {"name": "Keep on", "description": "The area's keep_on boolean"},
-        "keep_off_entity": {"name": "Keep off", "description": "The area's keep_off boolean"},
-        "direction": {"name": "Direction", "description": "invert for buttons, follow for switch state triggers"}
+        "light_entity": {
+          "name": "Light",
+          "description": "Light whose state sets the direction"
+        },
+        "keep_on_entity": {
+          "name": "Keep on",
+          "description": "The area's keep_on boolean"
+        },
+        "keep_off_entity": {
+          "name": "Keep off",
+          "description": "The area's keep_off boolean"
+        },
+        "direction": {
+          "name": "Direction",
+          "description": "invert for buttons, follow for switch state triggers"
+        }
       }
     },
     "randomize_area_scene": {
       "name": "Randomize area scene",
       "description": "Picks a random mood and scene for an area and sets it. Replaces script.randomize_area_scene.",
       "fields": {
-        "area_name": {"name": "Area", "description": "Area name"},
-        "mode": {"name": "Mode", "description": "within_mood, any_mood, any_non_adaptive, colorful or time_fit"},
-        "mood": {"name": "Mood", "description": "Mood for within_mood"},
-        "keep_overrides": {"name": "Keep overrides", "description": "Passed to set_area_mood_scene"},
-        "tolerance": {"name": "Tolerance", "description": "time_fit window half-width"},
-        "min_pool": {"name": "Minimum pool", "description": "time_fit widens until this many scenes fit"}
+        "area_name": {
+          "name": "Area",
+          "description": "Area name"
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "within_mood, any_mood, any_non_adaptive, colorful or time_fit"
+        },
+        "mood": {
+          "name": "Mood",
+          "description": "Mood for within_mood"
+        },
+        "keep_overrides": {
+          "name": "Keep overrides",
+          "description": "Passed to set_area_mood_scene"
+        },
+        "tolerance": {
+          "name": "Tolerance",
+          "description": "time_fit window half-width"
+        },
+        "min_pool": {
+          "name": "Minimum pool",
+          "description": "time_fit widens until this many scenes fit"
+        }
       }
     },
     "scene_browser_apply": {
       "name": "Scene browser apply",
       "description": "Applies a mood and scene to the scene browser's areas. Replaces script.scene_browser_apply.",
       "fields": {
-        "mood": {"name": "Mood", "description": "Mood"},
-        "scene": {"name": "Scene", "description": "Scene"},
-        "source": {"name": "Source", "description": "view or popup"},
-        "view": {"name": "View", "description": "Surface key"},
-        "areas": {"name": "Areas", "description": "Explicit area list"}
+        "mood": {
+          "name": "Mood",
+          "description": "Mood"
+        },
+        "scene": {
+          "name": "Scene",
+          "description": "Scene"
+        },
+        "source": {
+          "name": "Source",
+          "description": "view or popup"
+        },
+        "view": {
+          "name": "View",
+          "description": "Surface key"
+        },
+        "areas": {
+          "name": "Areas",
+          "description": "Explicit area list"
+        }
       }
     },
     "scene_browser_randomize": {
       "name": "Scene browser randomize",
       "description": "Randomizes the scene browser's areas. Replaces script.scene_browser_randomize.",
       "fields": {
-        "mood": {"name": "Mood", "description": "Mood to randomize within"},
-        "view": {"name": "View", "description": "Surface key"},
-        "areas": {"name": "Areas", "description": "Explicit area list"},
-        "fit": {"name": "Fit", "description": "time picks by time of day"},
-        "tolerance": {"name": "Tolerance", "description": "time_fit window half-width"},
-        "min_pool": {"name": "Minimum pool", "description": "time_fit widens until this many scenes fit"}
+        "mood": {
+          "name": "Mood",
+          "description": "Mood to randomize within"
+        },
+        "view": {
+          "name": "View",
+          "description": "Surface key"
+        },
+        "areas": {
+          "name": "Areas",
+          "description": "Explicit area list"
+        },
+        "fit": {
+          "name": "Fit",
+          "description": "time picks by time of day"
+        },
+        "tolerance": {
+          "name": "Tolerance",
+          "description": "time_fit window half-width"
+        },
+        "min_pool": {
+          "name": "Minimum pool",
+          "description": "time_fit widens until this many scenes fit"
+        }
       }
     },
     "scene_browser_randomize_favourites": {
       "name": "Scene browser randomize favourites",
       "description": "Applies a random favourite. Replaces script.scene_browser_randomize_favourites.",
       "fields": {
-        "favourites": {"name": "Favourites", "description": "List of Mood / Scene keys"},
-        "source": {"name": "Source", "description": "view or popup"},
-        "view": {"name": "View", "description": "Surface key"},
-        "exclude": {"name": "Exclude", "description": "Favourite to avoid"},
-        "areas": {"name": "Areas", "description": "Explicit area list"}
+        "favourites": {
+          "name": "Favourites",
+          "description": "List of Mood / Scene keys"
+        },
+        "source": {
+          "name": "Source",
+          "description": "view or popup"
+        },
+        "view": {
+          "name": "View",
+          "description": "Surface key"
+        },
+        "exclude": {
+          "name": "Exclude",
+          "description": "Favourite to avoid"
+        },
+        "areas": {
+          "name": "Areas",
+          "description": "Explicit area list"
+        }
       }
     },
     "scene_browser_select_occupied": {
       "name": "Scene browser select occupied",
       "description": "Turns the scene browser area toggles on for occupied areas. Replaces script.scene_browser_select_occupied."
+    },
+    "set_area_state": {
+      "name": "Set area state",
+      "description": "Writes a zone's lighting state, mood and scene. Returns the previous value per zone, so a caller can revert.",
+      "fields": {
+        "area_name": {
+          "name": "Area",
+          "description": "Lighting area key or one of its HA areas"
+        },
+        "state": {
+          "name": "State",
+          "description": "on, off or glow"
+        },
+        "mood": {
+          "name": "Mood",
+          "description": "Mood; the zone's current mood when left out"
+        },
+        "scene": {
+          "name": "Scene",
+          "description": "Scene; the zone's current scene when left out"
+        },
+        "value": {
+          "name": "Raw value",
+          "description": "A full state/Mood:Scene value, used as given"
+        }
+      }
+    },
+    "set_keep_override": {
+      "name": "Set keep override",
+      "description": "Turns a zone's keep_on or keep_off override on or off.",
+      "fields": {
+        "area_name": {
+          "name": "Area",
+          "description": "Lighting area key or one of its HA areas"
+        },
+        "kind": {
+          "name": "Kind",
+          "description": "keep_on or keep_off"
+        },
+        "state": {
+          "name": "On",
+          "description": "True turns the override on"
+        },
+        "source": {
+          "name": "Source",
+          "description": "Who set the override, shown on the switch"
+        }
+      }
+    },
+    "get_area_inputs": {
+      "name": "Get area inputs",
+      "description": "Returns an area's mood, scene, options, overrides, presence, light level and threshold.",
+      "fields": {
+        "area_name": {
+          "name": "Area",
+          "description": "Lighting area key or one of its HA areas"
+        }
+      }
+    },
+    "restore_pre_sleep": {
+      "name": "Restore pre-sleep scene",
+      "description": "Sets an area back to the mood and scene it had before Sleep. Leaves keep overrides alone.",
+      "fields": {
+        "area_name": {
+          "name": "Area",
+          "description": "Lighting area key or one of its HA areas"
+        }
+      }
+    },
+    "get_wled_bookkeeping": {
+      "name": "Get WLED bookkeeping",
+      "description": "Returns the WLED external-change stamp, the request ledger and the exact-preset list.",
+      "fields": {}
+    },
+    "set_wled_bookkeeping": {
+      "name": "Set WLED bookkeeping",
+      "description": "Writes one WLED bookkeeping value.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "external_preset_change, ha_preset_requests or exact_preset_active"
+        },
+        "value": {
+          "name": "Value",
+          "description": "The new value"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "active_lighting": {
+        "name": "Active lighting",
+        "state": {
+          "on": "On",
+          "off": "Off",
+          "glow": "Glow"
+        }
+      },
+      "zone_active_lighting": {
+        "name": "{zone} active lighting",
+        "state": {
+          "on": "On",
+          "off": "Off",
+          "glow": "Glow"
+        }
+      }
+    },
+    "select": {
+      "lighting_mood": {
+        "name": "Lighting mood"
+      },
+      "lighting_scene": {
+        "name": "Lighting scene"
+      }
+    },
+    "switch": {
+      "light_keep_on": {
+        "name": "Light keep on"
+      },
+      "light_keep_off": {
+        "name": "Light keep off"
+      },
+      "zone_light_keep_on": {
+        "name": "{zone} light keep on"
+      },
+      "zone_light_keep_off": {
+        "name": "{zone} light keep off"
+      }
+    },
+    "number": {
+      "illuminance_threshold": {
+        "name": "Illuminance threshold"
+      },
+      "adaptive_min_brightness": {
+        "name": "Adaptive min brightness"
+      },
+      "zone_adaptive_min_brightness": {
+        "name": "{zone} adaptive min brightness"
+      },
+      "adaptive_max_brightness": {
+        "name": "Adaptive max brightness"
+      },
+      "zone_adaptive_max_brightness": {
+        "name": "{zone} adaptive max brightness"
+      },
+      "adaptive_min_kelvin": {
+        "name": "Adaptive min Kelvin"
+      },
+      "zone_adaptive_min_kelvin": {
+        "name": "{zone} adaptive min Kelvin"
+      },
+      "adaptive_max_kelvin": {
+        "name": "Adaptive max Kelvin"
+      },
+      "zone_adaptive_max_kelvin": {
+        "name": "{zone} adaptive max Kelvin"
+      }
     }
   }
 }

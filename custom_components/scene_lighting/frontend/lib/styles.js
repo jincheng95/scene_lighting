@@ -133,6 +133,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .banner.info { background: var(--sl-wash-primary); border-left: 4px solid var(--primary-color); }
 .banner.success { background: var(--sl-wash-success); border-left: 4px solid var(--success-color); }
 
+[hidden] { display: none !important; }
+
 .chip {
   display: inline-flex; align-items: center; gap: var(--ha-space-1);
   padding: 0 var(--ha-space-2); min-height: var(--ha-space-6);
@@ -249,6 +251,8 @@ input.toggle:disabled { cursor: default; }
   background: color-mix(in srgb, var(--primary-text-color) 8%, var(--sl-card));
 }
 .focal-box img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.focal-box:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.focal-inputs input { width: calc(var(--ha-space-10) * 2); }
 .focal-mark {
   position: absolute; width: var(--ha-space-5); height: var(--ha-space-5); transform: translate(-50%, -50%); pointer-events: none;
   border: 2px solid var(--text-primary-color); border-radius: var(--ha-border-radius-circle);

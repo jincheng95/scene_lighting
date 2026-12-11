@@ -524,3 +524,82 @@ scene_browser_randomize_favourites:
         object: {}
 
 scene_browser_select_occupied: {}
+
+set_area_state:
+  fields:
+    area_name:
+      required: true
+      example: office
+      selector:
+        text:
+    state:
+      example: "on"
+      selector:
+        select:
+          options: ["on", "off", "glow"]
+    mood:
+      example: Cozy
+      selector:
+        text:
+    scene:
+      example: Honolulu
+      selector:
+        text:
+    value:
+      example: on/Cozy:Honolulu
+      selector:
+        text:
+
+set_keep_override:
+  fields:
+    area_name:
+      required: true
+      example: office
+      selector:
+        text:
+    kind:
+      required: true
+      example: keep_off
+      selector:
+        select:
+          options: [keep_on, keep_off]
+    state:
+      example: true
+      selector:
+        boolean:
+    source:
+      example: controller
+      selector:
+        text:
+
+get_area_inputs:
+  fields:
+    area_name:
+      required: true
+      example: office
+      selector:
+        text:
+
+restore_pre_sleep:
+  fields:
+    area_name:
+      required: true
+      example: office
+      selector:
+        text:
+
+get_wled_bookkeeping:
+
+set_wled_bookkeeping:
+  fields:
+    name:
+      required: true
+      example: external_preset_change
+      selector:
+        select:
+          options: [external_preset_change, ha_preset_requests, exact_preset_active]
+    value:
+      required: true
+      example: office|Cozy:Honolulu|1765000000
+      selector:
+        text:

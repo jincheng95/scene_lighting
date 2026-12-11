@@ -10,7 +10,9 @@ The importer reads plain dicts, as parsed from `scripts.yaml` and
 - moods, their order and scene order from the options manager automation's
   `presets_map` and `mood_options`;
 - area helpers, keep maps, the randomizer tables and the scene browser
-  tables from the mood, scene and scene browser scripts.
+  tables from the mood, scene and scene browser scripts;
+- lighting areas from the area helpers, the Sleep scene orchestrator's
+  `area_map` and the controllers' illuminance triggers.
 
 `script.resolve_wled_preset` holds no table; it reads the device's preset
 list at run time, so it contributes nothing here.
@@ -25,7 +27,7 @@ from typing import Any
 
 from .adaptive import BOUND_KEYS
 from .catalogue.schema import Catalogue
-from .const import SECTION_DEFAULTS, SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES
+from .const import SECTION_AREAS, SECTION_DEFAULTS, SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES
 from .filters import to_int
 
 
@@ -444,6 +446,104 @@ def import_area_state(scripts: Mapping[str, Mapping[str, Any]]) -> dict[str, Any
     }
 
 
+def _slug_of(template: str, entity_id: str) -> str | None:
+    """The `{slug}` a template gives `entity_id`, or None."""
+    head, _, tail = template.partition("{slug}")
+    if entity_id.startswith(head) and entity_id.endswith(tail) and len(entity_id) > len(head) + len(tail):
+        return entity_id[len(head) : len(entity_id) - len(tail)]
+    return None
+
+
+def _zone_in(zones: list[str], entity_id: str) -> str | None:
+    """The zone an entity id names, longest match first."""
+    return next((z for z in sorted(zones, key=len, reverse=True) if f"_{z}_" in f"_{entity_id.split('.', 1)[-1]}_"), None)
+
+
+def _lux_triggers(automations: list[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """(sensor, threshold helper) for each numeric trigger that fires below a helper."""
+    out = []
+    for automation in automations:
+        for trigger in automation.get("triggers") or automation.get("trigger") or []:
+            below = trigger.get("below") if isinstance(trigger, Mapping) else None
+            if isinstance(below, str) and below.startswith("input_number."):
+                ids = trigger.get("entity_id")
+                out += [(sensor, below) for sensor in ([ids] if isinstance(ids, str) else ids or []) if "illuminance" in sensor]
+    return out
+
+
+def import_lighting_areas(
+    catalogue: Catalogue,
+    *,
+    orchestrator: Mapping[str, Any] | None = None,
+    automations: list[Mapping[str, Any]] | None = None,
+    known: set[str] | None = None,
+    names: Mapping[str, str] | None = None,
+    threshold_template: str | None = None,
+) -> dict[str, Any]:
+    """Lighting areas, one per mood helper, with every legacy helper that holds their state.
+
+    - The `area_state` rows group HA areas by mood helper; the sleep record's
+      mood template names the area key.
+    - The orchestrator's `area_map` gives presence and the pre-sleep memory.
+    - Controllers' `below:` illuminance triggers give each zone's lux sensor
+      and the area's threshold helper. An area without one takes
+      `threshold_template` with `{slug}` as its key, when `known` lists it.
+    - `known` drops bound helpers the house does not have; `names` gives
+      display names by area key.
+    """
+    defaults = catalogue.defaults
+    if defaults.area_state is None or defaults.sleep is None or not defaults.sleep.mood_helper:
+        return {}
+    areas: dict[str, dict[str, Any]] = {}
+    for zone, row in defaults.area_state.areas.items():
+        key = _slug_of(defaults.sleep.mood_helper, row["mood"])
+        if key is None:
+            raise ImportFailed(f"area_state.{zone}.mood does not fit the sleep mood template")
+        area = areas.setdefault(key, {"ha_areas": [], "legacy": {"mood": row["mood"], "scene": row["scene"]}, "row": row})
+        area["ha_areas"].append(zone)
+    stash: dict[str, Mapping[str, Any]] = {}
+    for item in ((orchestrator or {}).get("variables") or {}).get("area_map") or []:
+        stash[item.get("mood")] = item
+    lux = _lux_triggers(automations or [])
+    out: dict[str, Any] = {}
+    for key, area in areas.items():
+        zones, legacy, row = area["ha_areas"], area["legacy"], area["row"]
+        record: dict[str, Any] = {"name": (names or {}).get(key) or key.replace("_", " ").capitalize(), "ha_areas": zones}
+        item = stash.get(legacy["mood"])
+        if item is not None:
+            presence: dict[str, list[str]] = {}
+            for entity in item.get("presence") or []:
+                presence.setdefault(_zone_in(zones, entity) or zones[0], []).append(entity)
+            record["presence"] = presence
+            if item.get("stash"):
+                legacy["pre_sleep"] = item["stash"]
+        sensors = {zone: sensor for sensor, _ in lux if (zone := _zone_in(zones, sensor)) is not None}
+        thresholds = [helper for sensor, helper in lux if _zone_in(zones, sensor) is not None]
+        if sensors:
+            record["lux"] = {z: sensors[z] for z in zones if z in sensors}
+        if thresholds:
+            legacy["lux_threshold"] = thresholds[0]
+        elif threshold_template and known is not None and threshold_template.format(slug=key) in known:
+            legacy["lux_threshold"] = threshold_template.format(slug=key)
+        if defaults.areas is not None:
+            legacy["trackers"] = {z: defaults.areas.tracker.format(slug=defaults.areas.tracker_slug_aliases.get(z, z)) for z in zones}
+        for kind in ("keep_on", "keep_off"):
+            legacy[kind] = {z: e for e in row[kind] if (z := _zone_in(zones, e)) is not None}
+        if defaults.adaptive is not None:
+            bounds = {}
+            for zone in zones:
+                slug = defaults.adaptive.helper_slug_aliases.get(zone, zone)
+                ids = {b: defaults.adaptive.area_helpers[b].format(slug=slug) for b in BOUND_KEYS}
+                ids = {b: e for b, e in ids.items() if known is None or e in known}
+                if ids:
+                    bounds[zone] = ids
+            if bounds:
+                legacy["bounds"] = bounds
+        record["legacy"] = legacy
+        out[key] = record
+    return out
+
+
 def import_catalogue(
     *,
     resolve_scene_preset: Mapping[str, Any],
@@ -456,12 +556,19 @@ def import_catalogue(
     verify_area_lights_off: Mapping[str, Any] | None = None,
     sleep_level_enforcer: Mapping[str, Any] | None = None,
     area_state_scripts: Mapping[str, Mapping[str, Any]] | None = None,
+    scene_orchestrator: Mapping[str, Any] | None = None,
+    automations: list[Mapping[str, Any]] | None = None,
+    known: set[str] | None = None,
+    names: Mapping[str, str] | None = None,
+    threshold_template: str | None = None,
 ) -> Catalogue:
     """The full catalogue from the live sources, validated.
 
     The house records `areas` and `pipeline` need the four painter scripts,
     `sleep` needs the level enforcer and `area_state` needs the scripts in
-    `AREA_STATE_SCRIPTS`; without them those records stay unset.
+    `AREA_STATE_SCRIPTS`; without them those records stay unset. Lighting
+    areas need `sleep` and `area_state`; the orchestrator, the automations,
+    `known` and `names` fill in what they can.
     """
     roles, default_roles = import_wled_roles(resolve_wled_scene_effect)
     adaptive, lut = import_adaptive(paint_adaptive_lighting)
@@ -476,7 +583,7 @@ def import_catalogue(
         defaults["sleep"] = import_sleep(sleep_level_enforcer)
     if area_state_scripts is not None:
         defaults["area_state"] = import_area_state(area_state_scripts)
-    return Catalogue.from_dict(
+    catalogue = Catalogue.from_dict(
         {
             SECTION_MOODS: import_moods(options_manager),
             SECTION_SCENES: import_scenes(resolve_scene_preset),
@@ -484,3 +591,5 @@ def import_catalogue(
             SECTION_DEFAULTS: defaults,
         }
     )
+    areas = import_lighting_areas(catalogue, orchestrator=scene_orchestrator, automations=automations, known=known, names=names, threshold_template=threshold_template)
+    return Catalogue.from_dict({**catalogue.to_dict(), SECTION_AREAS: areas})

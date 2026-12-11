@@ -10,17 +10,17 @@ diff and the revision hash) runs in the executor, off the event loop.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import dataclasses
 import hashlib
 import json
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
-from ..const import SECTION_DEFAULTS, SECTION_SCENES, SECTIONS, STORAGE_KEY, STORAGE_MINOR_VERSION, STORAGE_VERSION
-from .schema import DEFAULT_RECORD_TYPES, Catalogue, CatalogueError, Defaults, parse_record
+from ..const import SECTION_AREAS, SECTION_DEFAULTS, SECTION_SCENES, SECTIONS, STORAGE_KEY, STORAGE_MINOR_VERSION, STORAGE_VERSION
+from .schema import DEFAULT_RECORD_TYPES, Catalogue, CatalogueError, Defaults, check_areas, computed_scenes, parse_record
 from .yaml_io import diff, export_files, merge, parse_files, validate_sections
 
 
@@ -60,6 +60,13 @@ class CatalogueStore:
         self.hass = hass
         self._store = _CatalogueStorage(hass, STORAGE_VERSION, STORAGE_KEY, minor_version=STORAGE_MINOR_VERSION)
         self.catalogue = Catalogue()
+        self._listeners: list[Callable[[], None]] = []
+
+    @callback
+    def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call `listener` after every committed change. Returns the remover."""
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
 
     async def async_load(self) -> None:
         """Load and validate the stored catalogue. An empty store gives an empty catalogue.
@@ -76,6 +83,8 @@ class CatalogueStore:
     async def _async_commit(self, catalogue: Catalogue) -> None:
         self.catalogue = catalogue
         await self._store.async_save(catalogue.to_dict())
+        for listener in list(self._listeners):
+            listener()
 
     def get(self, section: str, key: str) -> dict[str, Any] | None:
         """One record in its stored form, or None."""
@@ -90,6 +99,8 @@ class CatalogueStore:
             setattr(catalogue.defaults, key, record)
         else:
             getattr(catalogue, section)[key] = record
+        if section == SECTION_AREAS:
+            check_areas(catalogue.areas)
         await self._async_commit(catalogue)
         return record.to_dict()
 
@@ -114,18 +125,25 @@ class CatalogueStore:
         await self._async_commit(catalogue)
         return True
 
-    async def async_rename_scene(self, old: str, new: str) -> dict[str, Any]:
-        """Rename a scene everywhere the catalogue names it.
-
-        The record keeps its place; mood lists, `<Mood> / <Scene>` role keys
-        and the randomizer's perceived-brightness entry follow the new name.
-        """
+    def check_rename(self, old: str, new: str) -> None:
+        """Raise `CatalogueError` unless `old` is a scene record and `new` a free name."""
         if old not in self.catalogue.scenes:
             raise CatalogueError(f"{SECTION_SCENES}.{old}", "no such scene")
         if not new.strip():
             raise CatalogueError(SECTION_SCENES, "a scene needs a name")
         if new in self.catalogue.scenes:
             raise CatalogueError(f"{SECTION_SCENES}.{new}", "a scene with this name exists")
+        if new in computed_scenes(self.catalogue):
+            raise CatalogueError(f"{SECTION_SCENES}.{new}", "the painters compute a scene of this name")
+
+    async def async_rename_scene(self, old: str, new: str) -> dict[str, Any]:
+        """Rename a scene everywhere the catalogue names it.
+
+        The record keeps its place; mood lists, `<Mood> / <Scene>` role keys,
+        the randomizer's perceived-brightness entry, the bounds rows and the
+        Muted rules follow the new name.
+        """
+        self.check_rename(old, new)
         catalogue = _copy(self.catalogue)
         catalogue.scenes = {new if k == old else k: v for k, v in catalogue.scenes.items()}
         catalogue.moods = {
@@ -137,6 +155,18 @@ class CatalogueStore:
         if state is not None and old in state.randomizer["pn"]:
             pn = {new if k == old else k: v for k, v in state.randomizer["pn"].items()}
             catalogue.defaults.area_state = dataclasses.replace(state, randomizer={**state.randomizer, "pn": pn})
+        areas = catalogue.defaults.areas
+        if areas is not None:
+
+            def renamed(rows: dict[str, Any]) -> dict[str, Any]:
+                return {new if k == old else k: v for k, v in rows.items()}
+
+            catalogue.defaults.areas = dataclasses.replace(
+                areas,
+                preset_bounds=renamed(areas.preset_bounds),
+                area_preset_bounds={a: renamed(rows) for a, rows in areas.area_preset_bounds.items()},
+                muted_suppress=[{**r, "preset": new} if r["preset"] == old else r for r in areas.muted_suppress],
+            )
         await self._async_commit(catalogue)
         return catalogue.scenes[new].to_dict()
 
@@ -182,4 +212,5 @@ def _copy(catalogue: Catalogue) -> Catalogue:
         scenes=dict(catalogue.scenes),
         wled_roles=dict(catalogue.wled_roles),
         defaults=dataclasses.replace(catalogue.defaults),
+        areas=dict(catalogue.areas),
     )

@@ -39,6 +39,7 @@ from ..labels import (
 from ..resolvers import resolve_scene_preset, resolve_wled_preset
 from ..steps import Run
 from .. import wled
+from ..state import layer as area_state
 
 
 def boosted_brightness(preset_bri: Any, rgb_count: int, ct_count: int, warm_on: int) -> int:
@@ -131,7 +132,7 @@ async def apply_scene_preset_body(run: Run, data: Mapping[str, Any]) -> None:
         if states(hass, hit["select"]) != hit["name"] or not is_state(hass, hit["e"], "on"):
             await run.call("select", "select_option", {"option": native(hit["name"])}, entities=hit["select"], coe=True)
         value = wled.with_exact_active(wled.exact_active(hass, active_helper), hit["e"])
-        await run.call("input_text", "set_value", {"value": native(value)}, entities=active_helper, coe=True)
+        await area_state.write(run, active_helper, native(value), coe=True)
     if misses:
         await run.step("wled_exact_preset_release", {"lights": misses}, coe=True)
 
@@ -144,8 +145,8 @@ async def apply_scene_preset_body(run: Run, data: Mapping[str, Any]) -> None:
             if not external and states(hass, preset_info["select"]) != preset_info["name"]:
                 note_branch(f"load {preset_info['mode']}")
                 ledger = run.helper("ha_preset_requests")
-                value = wled.ledger_with_request(states(hass, ledger), preset_info["name"], now_timestamp())
-                await run.call("input_text", "set_value", {"value": native(value)}, entities=ledger, coe=True)
+                value = wled.ledger_with_request(area_state.read(hass, ledger), preset_info["name"], now_timestamp())
+                await area_state.write(run, ledger, native(value), coe=True)
                 await run.call("select", "select_option", {"option": native(preset_info["name"])}, entities=preset_info["select"])
                 loaded = True
 

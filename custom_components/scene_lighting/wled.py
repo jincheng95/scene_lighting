@@ -43,6 +43,7 @@ from .filters import jinja_str, to_float, to_int
 from .hassview import area_entities, device_entities, device_id, expand, expanded_ids, is_state, label_entities, native, state_attr, states
 from .labels import LIGHT_NO_ADAPTIVE, WLED_MASTER, WLED_ROLE_LABELS
 from .resolvers import resolve_wled_scene_effect
+from .state import layer as area_state
 from .steps import Run
 
 SOLID = "Solid"
@@ -144,7 +145,7 @@ def release_needed(hass: HomeAssistant, select: str, live_at_start: bool, stale_
 
 def external_change(hass: HomeAssistant, stamp_helper: str, area: Any, mood: Any, preset: Any, now: float) -> bool:
     """The sync automation stamped this area, mood and scene within the window."""
-    parts = states(hass, stamp_helper).split("|")
+    parts = area_state.read(hass, stamp_helper).split("|")
     return (
         len(parts) == 3
         and parts[0] == area
@@ -161,7 +162,7 @@ def ledger_with_request(previous: str, name: Any, now: float) -> str:
 
 def exact_active(hass: HomeAssistant, helper: str) -> list[str]:
     """Lights marked as showing their exact device preset."""
-    return [x for x in states(hass, helper).split(",") if x not in UNSET_TEXT]
+    return [x for x in area_state.read(hass, helper).split(",") if x not in UNSET_TEXT]
 
 
 def with_exact_active(active: list[str], light: str) -> str:
@@ -205,7 +206,7 @@ async def exact_preset_release(run: Run, lights: list[str]) -> None:
         if need:
             await run.call("select", "select_option", {"option": SOLID}, entities=select, coe=True)
         if light in active:
-            await run.call("input_text", "set_value", {"value": ",".join(a for a in active if a != light)}, entities=helper, coe=True)
+            await area_state.write(run, helper, ",".join(a for a in active if a != light), coe=True)
 
 
 # --- Effects layer ---------------------------------------------------------------

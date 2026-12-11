@@ -1,4 +1,5 @@
-// Areas & defaults: the catalogue's `defaults` records, one at a time.
+// Defaults: the catalogue's `defaults` records, one at a time. Lighting
+// areas and their live state have their own view.
 //
 // The forms come from `defaults_help`, which the server sends with the
 // catalogue list: a title and summary per record, named sections, and per

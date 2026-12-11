@@ -18,6 +18,7 @@ from ..area_state import AREA_STATE_STEPS
 from ..const import DOMAIN, PORTED_SERVICES
 from ..decisions import decision_log, in_flight, recording
 from ..steps import Run
+from ..tasks import tracked_run
 from .adaptive import paint_adaptive, paint_area_matter_adaptive
 from .area import apply_area_lighting
 from .pipeline import start_dynamic_scene, verify_area_lights_off
@@ -83,7 +84,7 @@ def async_setup_painters(hass: HomeAssistant, loaded_store: Callable[[HomeAssist
             running = in_flight(hass)
             running[area] = running.get(area, 0) + track
             try:
-                with recording(log, area_of(data), service, data) as decision:
+                with tracked_run(hass), recording(log, area_of(data), service, data) as decision:
                     await painter(Run(hass, call.context, catalogue), data)
             finally:
                 running[area] -= track

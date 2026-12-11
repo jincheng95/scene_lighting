@@ -1,0 +1,299 @@
+"""Websocket API for the panel: catalogue, decision log, light labels and preview. Every command is admin-only."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import probatio
+
+from homeassistant.components import websocket_api
+from homeassistant.const import ATTR_ENTITY_ID
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
+
+from .catalogue import CatalogueChanged, CatalogueError, CatalogueStore
+from .catalogue.yaml_io import is_empty
+from .const import COMPUTED_MOODS, DOMAIN, SECTIONS
+from .decisions import decision_log
+from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, entity_labels, label_classes, label_state, profile_from_hass, relabel
+from .preview import preview
+
+PREFIX = f"{DOMAIN}/catalogue"
+WLED_PLATFORM = "wled"
+
+ERR_NOT_LOADED = "not_loaded"
+ERR_NOT_FOUND = "not_found"
+ERR_INVALID = "invalid_format"
+ERR_CHANGED = "catalogue_changed"
+
+_SECTION = probatio.In(SECTIONS)
+
+
+def _store(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> CatalogueStore | None:
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries:
+        connection.send_error(msg["id"], ERR_NOT_LOADED, "Scene Lighting is not loaded")
+        return None
+    return entries[0].runtime_data
+
+
+@callback
+def async_setup_websocket(hass: HomeAssistant) -> None:
+    """Register every panel command."""
+    for handler in (ws_list, ws_get, ws_update, ws_delete, ws_export, ws_import, ws_decisions, ws_profiles, ws_lights, ws_labels_set, ws_preview):
+        websocket_api.async_register_command(hass, handler)
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/list", probatio.Optional("section"): _SECTION})
+@websocket_api.require_admin
+@callback
+def ws_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Every record of one section, or of all sections, plus the moods the painters compute."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    sections = [msg["section"]] if "section" in msg else list(SECTIONS)
+    connection.send_result(msg["id"], {**{s: store.catalogue.section_dict(s) for s in sections}, "computed_moods": list(COMPUTED_MOODS)})
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/get", probatio.Required("section"): _SECTION, probatio.Required("key"): str})
+@websocket_api.require_admin
+@callback
+def ws_get(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """One record."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    record = store.get(msg["section"], msg["key"])
+    if record is None:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, f"No {msg['section']} record {msg['key']!r}")
+        return
+    connection.send_result(msg["id"], {"key": msg["key"], "record": record})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/update",
+        probatio.Required("section"): _SECTION,
+        probatio.Required("key"): str,
+        probatio.Required("record"): dict,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Add or replace one record. The change is live at once."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        record = await store.async_set(msg["section"], msg["key"], msg["record"])
+    except CatalogueError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    connection.send_result(msg["id"], {"key": msg["key"], "record": record})
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/delete", probatio.Required("section"): _SECTION, probatio.Required("key"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Remove one record. A defaults record resets to its built-in value."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        deleted = await store.async_delete(msg["section"], msg["key"])
+    except CatalogueError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    if not deleted:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, f"No {msg['section']} record {msg['key']!r}")
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/export"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_export(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """The catalogue as YAML, one file per section, and its revision."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    files, rev = await store.async_export()
+    connection.send_result(msg["id"], {"files": files, "revision": rev})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/import",
+        probatio.Required("files"): {str: str},
+        probatio.Optional("dry_run", default=True): bool,
+        probatio.Optional("revision"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_import(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Diff YAML files against the catalogue; apply them unless `dry_run` (the default).
+
+    An apply that carries the dry run's `revision` refuses a catalogue that
+    changed since.
+    """
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        changes, rev = await store.async_import(msg["files"], dry_run=msg["dry_run"], expected=msg.get("revision"))
+    except CatalogueChanged as err:
+        connection.send_error(msg["id"], ERR_CHANGED, str(err))
+        return
+    except CatalogueError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    connection.send_result(msg["id"], {"diff": changes, "changed": not is_empty(changes), "applied": not msg["dry_run"], "revision": rev})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/decisions/list",
+        probatio.Optional("area"): str,
+        probatio.Optional("limit"): probatio.All(int, probatio.Range(min=1)),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_decisions(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Recent painter decisions, newest first, for one area or all."""
+    log = decision_log(hass)
+    connection.send_result(msg["id"], {"areas": log.areas(), "decisions": log.records(msg.get("area"), msg.get("limit"))})
+
+
+def _profile(hass: HomeAssistant, entity_id: str) -> dict[str, Any]:
+    """Parsed profile plus the per-class label state."""
+    return {**profile_from_hass(hass, entity_id).to_dict(), "classes": label_state(sorted(entity_labels(hass, entity_id)))}
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/profiles/list", probatio.Optional("entity_ids"): cv.entity_ids})
+@websocket_api.require_admin
+@callback
+def ws_profiles(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Paint profile per light, with its invalid label configurations and the class metadata.
+
+    Without `entity_ids` the answer covers every labelled light in the entity registry.
+    """
+    if "entity_ids" in msg:
+        ids = list(msg["entity_ids"])
+    else:
+        ids = sorted(e.entity_id for e in er.async_get(hass).entities.values() if e.domain == "light" and e.labels)
+    connection.send_result(
+        msg["id"],
+        {"profiles": {e: _profile(hass, e) for e in ids}, "classes": label_classes(), "reasons": REASON_TEXT},
+    )
+
+
+def _area_of(hass: HomeAssistant, entry: er.RegistryEntry) -> str | None:
+    if entry.area_id:
+        return entry.area_id
+    device = dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
+    return device.area_id if device else None
+
+
+def _light(hass: HomeAssistant, entry: er.RegistryEntry) -> dict[str, Any]:
+    state = hass.states.get(entry.entity_id)
+    return {
+        "entity_id": entry.entity_id,
+        "name": state.name if state else (entry.name or entry.original_name or entry.entity_id),
+        "area_id": _area_of(hass, entry),
+        "platform": entry.platform,
+        "wled": entry.platform == WLED_PLATFORM,
+        "group": state is not None and state.attributes.get(ATTR_ENTITY_ID) is not None,
+        "disabled": entry.disabled_by is not None,
+        "state": state.state if state else None,
+        "labels": sorted(entry.labels),
+        "profile": _profile(hass, entry.entity_id),
+    }
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/lights/list"})
+@websocket_api.require_admin
+@callback
+def ws_lights(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Every light in the entity registry with its area, platform and label state, plus the areas and label classes."""
+    entries = [e for e in er.async_get(hass).entities.values() if e.domain == "light"]
+    areas = sorted(ar.async_get(hass).async_list_areas(), key=lambda a: a.name.casefold())
+    connection.send_result(
+        msg["id"],
+        {
+            "areas": [{"area_id": a.id, "name": a.name} for a in areas],
+            "lights": sorted((_light(hass, e) for e in entries), key=lambda x: (x["name"].casefold(), x["entity_id"])),
+            "classes": label_classes(),
+            "reasons": REASON_TEXT,
+        },
+    )
+
+
+def _ensure_label(hass: HomeAssistant, label_id: str) -> bool:
+    """Create the label when no label has this id. True when it was created.
+
+    Raises ValueError when another label already uses the name.
+    """
+    labels = lr.async_get(hass)
+    if labels.async_get_label(label_id) is not None:
+        return False
+    labels.async_create(label_id)
+    return True
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/labels/set",
+        probatio.Required("entity_id"): cv.entity_id,
+        probatio.Required("class"): probatio.In(LABEL_CLASS_BY_KEY),
+        probatio.Required("value"): probatio.Any(None, bool, int, str),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_labels_set(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Set or clear one label class on one light.
+
+    Every label of the class is replaced, which repairs a duplicate. Labels of
+    other classes stay. A missing label is created; none is deleted.
+    """
+    registry = er.async_get(hass)
+    entry = registry.async_get(msg["entity_id"])
+    if entry is None:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, f"No entity {msg['entity_id']!r} in the entity registry")
+        return
+    if entry.domain != "light":
+        connection.send_error(msg["id"], ERR_INVALID, "Only lights carry paint labels")
+        return
+    try:
+        labels, added, removed = relabel(sorted(entry.labels), msg["class"], msg["value"])
+        created = _ensure_label(hass, added) if added else False
+    except ValueError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    registry.async_update_entity(entry.entity_id, labels=set(labels))
+    connection.send_result(
+        msg["id"],
+        {"entity_id": entry.entity_id, "added": added, "removed": removed, "created": created, "light": _light(hass, registry.async_get(entry.entity_id))},
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/preview",
+        probatio.Required("mood"): str,
+        probatio.Required("scene"): str,
+        probatio.Optional("area"): str,
+        probatio.Optional("entity_ids"): cv.entity_ids,
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """What the resolvers and planners give for a mood and scene, over an area or a light list. Calls no service."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], preview(hass, store.catalogue, msg["mood"], msg["scene"], msg.get("area"), msg.get("entity_ids")))

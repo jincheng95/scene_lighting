@@ -1,0 +1,526 @@
+resolve_scene_preset:
+  fields:
+    preset_name:
+      required: true
+      example: Relax
+      selector:
+        text:
+
+resolve_wled_scene_effect:
+  fields:
+    mood:
+      required: true
+      example: Cozy
+      selector:
+        text:
+    scene:
+      required: true
+      example: Fireside
+      selector:
+        text:
+
+resolve_wled_preset:
+  fields:
+    area_name:
+      required: true
+      example: living_room
+      selector:
+        text:
+    mood:
+      required: true
+      example: Cozy
+      selector:
+        text:
+    preset:
+      required: true
+      example: Honolulu
+      selector:
+        text:
+
+paint_adaptive:
+  fields:
+    area_id:
+      required: true
+      example: office
+      selector:
+        text: {}
+    lights:
+      required: true
+      example: '[''light.example_ceiling'']'
+      selector:
+        entity:
+          domain: light
+          multiple: true
+    transition:
+      example: '1'
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.5
+          unit_of_measurement: s
+          mode: box
+    bri_min_override:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    bri_max_override:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    k_min_override:
+      selector:
+        number:
+          min: 0
+          max: 6600
+          step: 50
+          mode: box
+    k_max_override:
+      selector:
+        number:
+          min: 0
+          max: 6600
+          step: 50
+          mode: box
+    bri_divisor:
+      selector:
+        number:
+          min: 1
+          max: 20
+          step: 0.5
+          mode: box
+    bri_clamp_min:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    bri_clamp_max:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    apply_floor:
+      selector:
+        boolean: {}
+
+paint_area_matter_adaptive:
+  fields:
+    area_name:
+      required: true
+      example: office
+      selector:
+        text: {}
+    transition:
+      example: '0'
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.5
+          unit_of_measurement: s
+          mode: box
+    exclude_entities:
+      example: '[''light.example_backlight'']'
+      selector:
+        entity:
+          domain: light
+          multiple: true
+    bri_min_override:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    bri_max_override:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    k_min_override:
+      selector:
+        number:
+          min: 0
+          max: 6600
+          step: 50
+          mode: box
+    k_max_override:
+      selector:
+        number:
+          min: 0
+          max: 6600
+          step: 50
+          mode: box
+    bri_divisor:
+      selector:
+        number:
+          min: 1
+          max: 20
+          step: 0.5
+          mode: box
+    bri_clamp_min:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    bri_clamp_max:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    apply_floor:
+      selector:
+        boolean: {}
+
+apply_scene_preset_body:
+  fields:
+    area_name:
+      required: true
+      selector:
+        text: {}
+    mood:
+      required: true
+      selector:
+        text: {}
+    preset:
+      required: true
+      selector:
+        text: {}
+    transition:
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.5
+          mode: box
+    is_resume:
+      selector:
+        boolean: {}
+    rgb_lights:
+      selector:
+        object: {}
+    standalone_lights:
+      selector:
+        object: {}
+    brightness_only_lights:
+      selector:
+        object: {}
+    ct_fixed:
+      selector:
+        object: {}
+    wled_segments:
+      selector:
+        object: {}
+    wled_master_in_area:
+      selector:
+        object: {}
+    area_has_wled:
+      selector:
+        boolean: {}
+    tracking_entity:
+      selector:
+        text: {}
+
+apply_area_lighting:
+  fields:
+    target_state:
+      required: true
+      example: 'on'
+      selector:
+        select:
+          options:
+          - 'on'
+          - 'off'
+          - glow
+    area_name:
+      required: true
+      example: office
+      selector:
+        text: {}
+    mood:
+      example: Adaptive
+      selector:
+        text: {}
+    preset:
+      example: Ambient
+      selector:
+        text: {}
+    transition:
+      example: '0'
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.5
+          unit_of_measurement: s
+          mode: box
+    exclude_entities:
+      example: '[''light.example_bedside'']'
+      selector:
+        entity:
+          domain: light
+          multiple: true
+
+apply_wled_area:
+  fields:
+    area_name:
+      required: true
+      selector:
+        text: {}
+    mood:
+      required: true
+      selector:
+        text: {}
+    preset:
+      selector:
+        text: {}
+    segment_preset:
+      selector:
+        text: {}
+
+wled_exact_preset_release:
+  fields:
+    lights:
+      required: true
+      selector:
+        entity:
+          multiple: true
+          domain: light
+
+verify_area_lights_off:
+  fields:
+    area_label:
+      required: true
+      selector:
+        text: {}
+    proxy:
+      required: true
+      selector:
+        entity:
+          domain: light
+    tracker:
+      required: true
+      selector:
+        entity:
+          domain: input_text
+    wait_seconds:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 120
+          unit_of_measurement: s
+    exclude:
+      selector:
+        entity:
+          domain: light
+          multiple: true
+
+start_dynamic_scene:
+  fields:
+    preset_id:
+      required: true
+      selector:
+        text: {}
+    target_entities:
+      required: true
+      selector:
+        object: {}
+    brightness:
+      selector:
+        number:
+          min: 0
+          max: 255
+          step: 1
+          mode: box
+    interval:
+      selector:
+        number:
+          min: 0
+          max: 300
+          step: 1
+          unit_of_measurement: s
+          mode: box
+    transition:
+      selector:
+        number:
+          min: 0
+          max: 300
+          step: 1
+          unit_of_measurement: s
+          mode: box
+    tracking_entity:
+      selector:
+        text: {}
+    expected_tracking:
+      selector:
+        text: {}
+
+set_area_mood_scene:
+  fields:
+    area_name:
+      required: true
+      selector:
+        text: {}
+    mood:
+      required: true
+      selector:
+        text: {}
+    scene:
+      required: true
+      selector:
+        text: {}
+    keep_overrides:
+      selector:
+        boolean: {}
+
+toggle_light_with_override_booleans:
+  fields:
+    light_entity:
+      required: true
+      selector:
+        entity:
+          domain: light
+    keep_on_entity:
+      required: true
+      selector:
+        entity:
+          domain: input_boolean
+    keep_off_entity:
+      required: true
+      selector:
+        entity:
+          domain: input_boolean
+    direction:
+      selector:
+        select:
+          options:
+            - invert
+            - follow
+
+randomize_area_scene:
+  fields:
+    area_name:
+      required: true
+      selector:
+        text: {}
+    mode:
+      required: true
+      selector:
+        select:
+          options:
+            - within_mood
+            - any_mood
+            - any_non_adaptive
+            - colorful
+            - time_fit
+    mood:
+      selector:
+        text: {}
+    keep_overrides:
+      selector:
+        boolean: {}
+    tolerance:
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+    min_pool:
+      selector:
+        number:
+          min: 1
+          max: 120
+          mode: box
+
+scene_browser_apply:
+  fields:
+    mood:
+      required: true
+      selector:
+        text: {}
+    scene:
+      required: true
+      selector:
+        text: {}
+    source:
+      selector:
+        select:
+          options:
+            - view
+            - popup
+    view:
+      selector:
+        text: {}
+    areas:
+      selector:
+        object: {}
+
+scene_browser_randomize:
+  fields:
+    mood:
+      selector:
+        text: {}
+    view:
+      selector:
+        text: {}
+    areas:
+      selector:
+        object: {}
+    fit:
+      selector:
+        select:
+          options:
+            - "off"
+            - time
+    tolerance:
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+    min_pool:
+      selector:
+        number:
+          min: 1
+          max: 120
+          mode: box
+
+scene_browser_randomize_favourites:
+  fields:
+    favourites:
+      selector:
+        object: {}
+    source:
+      selector:
+        select:
+          options:
+            - view
+            - popup
+    view:
+      selector:
+        text: {}
+    exclude:
+      selector:
+        text: {}
+    areas:
+      selector:
+        object: {}
+
+scene_browser_select_occupied: {}

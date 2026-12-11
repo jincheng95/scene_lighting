@@ -1,0 +1,429 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Set up Scene Lighting. Import the scene catalogue afterwards."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Scene Lighting is already set up."
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "Scene Lighting is not loaded."
+    },
+    "not_configured": {
+      "message": "The catalogue has no {record} record. Import the catalogue first."
+    },
+    "corrupt_catalogue": {
+      "message": "The stored catalogue failed validation ({error}). Restore a backup, or remove the integration, add it again and import an export."
+    },
+    "unknown_area": {
+      "message": "Unknown area {area}."
+    },
+    "no_scenes": {
+      "message": "No scenes for mood {mood}."
+    }
+  },
+  "issues": {
+    "corrupt_catalogue": {
+      "title": "Scene Lighting catalogue failed to load",
+      "description": "The stored catalogue failed validation, so Scene Lighting did not start.\n\n{error}\n\nRestore a backup and reload the integration. Or remove the integration, which deletes the stored catalogue, add it again and import a catalogue export."
+    }
+  },
+  "services": {
+    "resolve_scene_preset": {
+      "name": "Resolve scene preset",
+      "description": "Returns the scene preset id, brightness, warm share, palette, dominant colour and native effects for a scene name.",
+      "fields": {
+        "preset_name": {
+          "name": "Preset name",
+          "description": "Scene name, for example Relax."
+        }
+      }
+    },
+    "resolve_wled_scene_effect": {
+      "name": "Resolve WLED scene effect",
+      "description": "Returns the per-role WLED effect config for a mood and scene, or the default roles.",
+      "fields": {
+        "mood": {
+          "name": "Mood",
+          "description": "Mood name, for example Cozy."
+        },
+        "scene": {
+          "name": "Scene",
+          "description": "Scene name, for example Fireside."
+        }
+      }
+    },
+    "resolve_wled_preset": {
+      "name": "Resolve WLED preset",
+      "description": "Returns the area's WLED preset select and the best matching device preset: exact scene, mood wildcard, Solid or none.",
+      "fields": {
+        "area_name": {
+          "name": "Area",
+          "description": "Area id or name."
+        },
+        "mood": {
+          "name": "Mood",
+          "description": "Mood name."
+        },
+        "preset": {
+          "name": "Scene",
+          "description": "Scene name within the mood."
+        }
+      }
+    },
+    "paint_adaptive": {
+      "name": "Paint adaptive lighting",
+      "description": "Paints lights with brightness and colour temperature from the sun position. Replaces script.paint_adaptive_lighting.",
+      "fields": {
+        "area_id": {
+          "name": "Area id",
+          "description": "Area ID (used for per-area helper lookup, e.g. 'office', 'bedroom')"
+        },
+        "lights": {
+          "name": "Lights",
+          "description": "Entity IDs to paint"
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Transition seconds"
+        },
+        "bri_min_override": {
+          "name": "Bri min override",
+          "description": "Override min brightness (1-100). If omitted, per-area helper → global."
+        },
+        "bri_max_override": {
+          "name": "Bri max override",
+          "description": "Override max brightness (1-100). If omitted, per-area helper → global."
+        },
+        "k_min_override": {
+          "name": "K min override",
+          "description": "Override min kelvin. If omitted, per-area helper → global."
+        },
+        "k_max_override": {
+          "name": "K max override",
+          "description": "Override max kelvin. If omitted, per-area helper → global."
+        },
+        "bri_divisor": {
+          "name": "Bri divisor",
+          "description": "Divide computed brightness by this factor before clamping (glow: 5). Default 1 = no scaling."
+        },
+        "bri_clamp_min": {
+          "name": "Bri clamp min",
+          "description": "Clamp floor (%) applied after divisor (glow: 5). Default 0 = no floor."
+        },
+        "bri_clamp_max": {
+          "name": "Bri clamp max",
+          "description": "Clamp ceiling (%) applied after divisor (glow: 20). Default 100 = no ceiling."
+        },
+        "apply_floor": {
+          "name": "Apply floor",
+          "description": "Honour bri_floor_<pct> labels. Sleep paths pass false; a bri_divisor above 1 (Glow) skips the floor on its own."
+        }
+      }
+    },
+    "paint_area_matter_adaptive": {
+      "name": "Paint area matter adaptive",
+      "description": "Paints an area's Matter lights through the adaptive step. Replaces script.paint_area_matter_adaptive.",
+      "fields": {
+        "area_name": {
+          "name": "Area name",
+          "description": "HA area name/id"
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Transition seconds. Default: 0"
+        },
+        "exclude_entities": {
+          "name": "Exclude entities",
+          "description": "Entity_ids to skip (must match the caller's exclude_list so the matter target equals al_candidates∩matter exactly)."
+        },
+        "bri_min_override": {
+          "name": "Bri min override",
+          "description": "Adaptive preset min-brightness override (0 = use fallback)."
+        },
+        "bri_max_override": {
+          "name": "Bri max override",
+          "description": "Adaptive preset max-brightness override (0 = use fallback)."
+        },
+        "k_min_override": {
+          "name": "K min override",
+          "description": "Adaptive preset min-kelvin override (0 = use fallback)."
+        },
+        "k_max_override": {
+          "name": "K max override",
+          "description": "Adaptive preset max-kelvin override (0 = use fallback)."
+        },
+        "bri_divisor": {
+          "name": "Bri divisor",
+          "description": "Divide computed brightness (glow: 5). Default 1 = identity."
+        },
+        "bri_clamp_min": {
+          "name": "Bri clamp min",
+          "description": "Clamp floor % after divisor (glow: 5). Default 0."
+        },
+        "bri_clamp_max": {
+          "name": "Bri clamp max",
+          "description": "Clamp ceiling % after divisor (glow: 20). Default 100."
+        },
+        "apply_floor": {
+          "name": "Apply floor",
+          "description": "Honour bri_floor_<pct> labels. Sleep paths pass false; a bri_divisor above 1 (Glow) skips the floor on its own."
+        }
+      }
+    },
+    "apply_scene_preset_body": {
+      "name": "Apply scene preset body",
+      "description": "Paints one scene over the pools the caller passes. Replaces script.apply_scene_preset_body.",
+      "fields": {
+        "area_name": {
+          "name": "Area name",
+          "description": "HA area name/id"
+        },
+        "mood": {
+          "name": "Mood",
+          "description": "Effective mood (non-Adaptive)"
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "Effective SP preset/scene name"
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Transition seconds (CT warm-dim only; apply_preset is always 0)"
+        },
+        "is_resume": {
+          "name": "Is resume",
+          "description": "true = CASE B resume (master pin incl. none-tier); false = CASE C transition (none-tier master handled by apply_wled_area)"
+        },
+        "rgb_lights": {
+          "name": "Rgb lights",
+          "description": "Color-capable AL-candidate pool (from caller)"
+        },
+        "standalone_lights": {
+          "name": "Standalone lights",
+          "description": "light_no_adaptive pool (from caller)"
+        },
+        "brightness_only_lights": {
+          "name": "Brightness only lights",
+          "description": "Brightness-only AL-candidate pool (from caller)"
+        },
+        "ct_fixed": {
+          "name": "Ct fixed",
+          "description": "Fixed-CT (light_2700k/3000k/3200k-labelled) subset of brightness_only (from caller; single tier since 2026-09-05)"
+        },
+        "wled_segments": {
+          "name": "Wled segments",
+          "description": "Label-sourced WLED role segments in area (from caller)"
+        },
+        "wled_master_in_area": {
+          "name": "Wled master in area",
+          "description": "WLED master(s) in area (from caller)"
+        },
+        "area_has_wled": {
+          "name": "Area has wled",
+          "description": "Area has WLED role segments"
+        },
+        "tracking_entity": {
+          "name": "Tracking entity",
+          "description": "Area tracking input_text (for the dynamic-loop zombie guard)"
+        }
+      }
+    },
+    "apply_area_lighting": {
+      "name": "Apply magic area lighting",
+      "description": "Turns an area on, off or to glow in its mood and scene. Replaces script.apply_magic_area_lighting.",
+      "fields": {
+        "target_state": {
+          "name": "Target state",
+          "description": "Target state: 'on' apply lighting, 'off' turn off, 'glow' dim echo of the current scene (LD base_glow: brightness/5 clamped 5-20%)"
+        },
+        "area_name": {
+          "name": "Area name",
+          "description": "HA area name/id"
+        },
+        "mood": {
+          "name": "Mood",
+          "description": "Lighting mood. Omit (or '') along with preset to trigger RESUME (fast path — reads helper for current regime)."
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "Scene name within the mood. Omit along with mood to trigger RESUME."
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Transition seconds. Default: 0"
+        },
+        "exclude_entities": {
+          "name": "Exclude entities",
+          "description": "Entity_ids to skip from area lighting (paint AND turn-off). The catalogue can extend the list per area."
+        }
+      }
+    },
+    "apply_wled_area": {
+      "name": "Apply WLED area lighting (effects)",
+      "description": "Runs the WLED effects layer for an area. Replaces script.apply_wled_area.",
+      "fields": {
+        "area_name": {
+          "name": "Area name",
+          "description": "Area identifier (e.g. 'bedroom')"
+        },
+        "mood": {
+          "name": "Mood",
+          "description": "Mood name (e.g. 'Cozy', 'Adaptive')"
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "Scene name (used as scene key in scene_map)"
+        },
+        "segment_preset": {
+          "name": "Segment preset",
+          "description": "Optional WLED preset name to load on master before applying segments (e.g. '⚙️ Default Segments'). Restores layout + blend modes for 0.16-beta areas. Leave blank for non-overlapping areas (underbed)."
+        }
+      }
+    },
+    "wled_exact_preset_release": {
+      "name": "WLED exact preset release",
+      "description": "Returns exact-preset WLED lights to Solid. Replaces script.wled_exact_preset_release.",
+      "fields": {
+        "lights": {
+          "name": "Lights",
+          "description": "wled_exact_preset light entities"
+        }
+      }
+    },
+    "verify_area_lights_off": {
+      "name": "Verify area lights off",
+      "description": "Waits for an area to go dark and logs any light left on. Replaces script.verify_area_lights_off.",
+      "fields": {
+        "area_label": {
+          "name": "Area label",
+          "description": "Area name for the log message"
+        },
+        "proxy": {
+          "name": "Proxy",
+          "description": "The area's MA all-lights group"
+        },
+        "tracker": {
+          "name": "Tracker",
+          "description": "The area's active-lighting tracker"
+        },
+        "wait_seconds": {
+          "name": "Wait seconds",
+          "description": "OFF transition + 3 s"
+        },
+        "exclude": {
+          "name": "Exclude",
+          "description": "Lights the OFF apply deliberately left on"
+        }
+      }
+    },
+    "start_dynamic_scene": {
+      "name": "Start dynamic scene (async, fire-and-forget)",
+      "description": "Starts a scene preset loop unless the area moved on. Replaces script.start_dynamic_scene_async.",
+      "fields": {
+        "preset_id": {
+          "name": "Preset id",
+          "description": "SP preset UUID"
+        },
+        "target_entities": {
+          "name": "Target entities",
+          "description": "List of light entity_ids"
+        },
+        "brightness": {
+          "name": "Brightness",
+          "description": "Brightness 0-255"
+        },
+        "interval": {
+          "name": "Interval",
+          "description": "Loop interval (seconds between shuffles)"
+        },
+        "transition": {
+          "name": "Transition",
+          "description": "Per-shuffle crossfade duration (seconds)"
+        },
+        "tracking_entity": {
+          "name": "Tracking entity",
+          "description": "Area tracking input_text — loop registers ONLY if it still matches expected_tracking (zombie-loop race guard 2026-07-17)"
+        },
+        "expected_tracking": {
+          "name": "Expected tracking",
+          "description": "Expected tracker value (on/{mood}:{scene}) at dispatch time"
+        }
+      }
+    },
+    "set_area_mood_scene": {
+      "name": "Set area mood and scene",
+      "description": "Writes an area's mood and scene helpers with the options manager handshake. Replaces script.set_area_mood_scene.",
+      "fields": {
+        "area_name": {"name": "Area", "description": "Area name"},
+        "mood": {"name": "Mood", "description": "Target mood"},
+        "scene": {"name": "Scene", "description": "Target scene within the mood"},
+        "keep_overrides": {"name": "Keep overrides", "description": "True for system callers: leave keep_off and keep_on alone"}
+      }
+    },
+    "toggle_light_with_override_booleans": {
+      "name": "Toggle light with override booleans",
+      "description": "Flips an area's keep_on and keep_off pair from the light or tracker state. Replaces script.toggle_light_with_override_booleans.",
+      "fields": {
+        "light_entity": {"name": "Light", "description": "Light whose state sets the direction"},
+        "keep_on_entity": {"name": "Keep on", "description": "The area's keep_on boolean"},
+        "keep_off_entity": {"name": "Keep off", "description": "The area's keep_off boolean"},
+        "direction": {"name": "Direction", "description": "invert for buttons, follow for switch state triggers"}
+      }
+    },
+    "randomize_area_scene": {
+      "name": "Randomize area scene",
+      "description": "Picks a random mood and scene for an area and sets it. Replaces script.randomize_area_scene.",
+      "fields": {
+        "area_name": {"name": "Area", "description": "Area name"},
+        "mode": {"name": "Mode", "description": "within_mood, any_mood, any_non_adaptive, colorful or time_fit"},
+        "mood": {"name": "Mood", "description": "Mood for within_mood"},
+        "keep_overrides": {"name": "Keep overrides", "description": "Passed to set_area_mood_scene"},
+        "tolerance": {"name": "Tolerance", "description": "time_fit window half-width"},
+        "min_pool": {"name": "Minimum pool", "description": "time_fit widens until this many scenes fit"}
+      }
+    },
+    "scene_browser_apply": {
+      "name": "Scene browser apply",
+      "description": "Applies a mood and scene to the scene browser's areas. Replaces script.scene_browser_apply.",
+      "fields": {
+        "mood": {"name": "Mood", "description": "Mood"},
+        "scene": {"name": "Scene", "description": "Scene"},
+        "source": {"name": "Source", "description": "view or popup"},
+        "view": {"name": "View", "description": "Surface key"},
+        "areas": {"name": "Areas", "description": "Explicit area list"}
+      }
+    },
+    "scene_browser_randomize": {
+      "name": "Scene browser randomize",
+      "description": "Randomizes the scene browser's areas. Replaces script.scene_browser_randomize.",
+      "fields": {
+        "mood": {"name": "Mood", "description": "Mood to randomize within"},
+        "view": {"name": "View", "description": "Surface key"},
+        "areas": {"name": "Areas", "description": "Explicit area list"},
+        "fit": {"name": "Fit", "description": "time picks by time of day"},
+        "tolerance": {"name": "Tolerance", "description": "time_fit window half-width"},
+        "min_pool": {"name": "Minimum pool", "description": "time_fit widens until this many scenes fit"}
+      }
+    },
+    "scene_browser_randomize_favourites": {
+      "name": "Scene browser randomize favourites",
+      "description": "Applies a random favourite. Replaces script.scene_browser_randomize_favourites.",
+      "fields": {
+        "favourites": {"name": "Favourites", "description": "List of Mood / Scene keys"},
+        "source": {"name": "Source", "description": "view or popup"},
+        "view": {"name": "View", "description": "Surface key"},
+        "exclude": {"name": "Exclude", "description": "Favourite to avoid"},
+        "areas": {"name": "Areas", "description": "Explicit area list"}
+      }
+    },
+    "scene_browser_select_occupied": {
+      "name": "Scene browser select occupied",
+      "description": "Turns the scene browser area toggles on for occupied areas. Replaces script.scene_browser_select_occupied."
+    }
+  }
+}

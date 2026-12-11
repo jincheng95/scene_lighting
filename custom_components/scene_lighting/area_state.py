@@ -1,0 +1,412 @@
+"""Area state services: mood and scene picks, override toggles, the randomizer and the scene browser.
+
+Each service replaces one script and takes its fields. The helpers stay the
+state store: the mood and scene selects, the keep_on and keep_off booleans,
+the trackers and the scene browser toggles. The options manager automation
+still repopulates the scene options, so `set_area_mood_scene` keeps the
+script's handshake with it.
+
+Steps that the scripts ran as `script.<name>` go through `area_state.routes`,
+so the shim, its run mode and the test spies see the same script calls.
+
+Random picks use `rng(hass)`. It is the `random` module unless a caller
+stores a seeded generator under `DATA_RNG`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
+import math
+import random
+from typing import Any
+
+from homeassistant.const import STATE_ON
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util import dt as dt_util
+
+from . import calls
+from .catalogue.schema import AreaStateSettings
+from .const import DOMAIN, MOOD_ADAPTIVE, SCENE_SLEEP
+from .decisions import note_branch, note_read
+from .filters import to_float, to_int
+from .hassview import is_state, state_attr, states
+from .steps import Run, required
+from .tasks import spawn
+
+DATA_RNG = f"{DOMAIN}_rng"
+
+MISSING = ("unknown", "unavailable")
+ON_PREFIXES = ("on/", "glow/")
+INVERT = "invert"
+TIME_FIT = "time_fit"
+
+
+def rng(hass: HomeAssistant) -> Any:
+    return hass.data.get(DATA_RNG, random)
+
+
+def settings(run: Run) -> AreaStateSettings:
+    return required(run.catalogue.defaults.area_state, "area_state")
+
+
+def flag(value: Any) -> bool:
+    """Jinja's `| default(false) | bool`."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "on", "yes", "1", "enable")
+    return bool(value)
+
+
+async def wait_for(hass: HomeAssistant, entity_id: str, test: Callable[[], bool], timeout: float) -> bool:
+    """A `wait_template` on one entity that continues on timeout."""
+    if test():
+        return True
+    done = asyncio.Event()
+
+    @callback
+    def changed(_event: Event) -> None:
+        if test():
+            done.set()
+
+    unsub = async_track_state_change_event(hass, [entity_id], changed)
+    try:
+        async with asyncio.timeout(timeout):
+            await done.wait()
+        return True
+    except TimeoutError:
+        return False
+    finally:
+        unsub()
+
+
+async def start(run: Run, route: str, variables: dict[str, Any]) -> None:
+    """Start a route without waiting: `script.turn_on` for a script, a task for any other service."""
+    domain, service = route.split(".", 1)
+    if domain == "script":
+        await run.call("script", "turn_on", {"variables": variables}, entities=route)
+        return
+    spawn(run.hass, calls.async_call(run.hass, domain, service, variables, parent=run.parent), route)
+
+
+async def call_route(run: Run, route: str, data: dict[str, Any]) -> None:
+    """A blocking `script.<name>` action."""
+    domain, service = route.split(".", 1)
+    await run.call(domain, service, data)
+
+
+def area_row(s: AreaStateSettings, area: Any) -> dict[str, Any]:
+    """The area's helper row, or a validation error naming the area."""
+    if area not in s.areas:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="unknown_area", translation_placeholders={"area": repr(area)})
+    return s.areas[area]
+
+
+# --- set_area_mood_scene -------------------------------------------------------
+
+
+async def set_area_mood_scene(run: Run, data: Mapping[str, Any]) -> None:
+    s = settings(run)
+    area, mood, scene = data.get("area_name"), data.get("mood"), data.get("scene")
+    row = area_row(s, area)
+    user_pick = not flag(data.get("keep_overrides", False))
+    note_read(mood_entity=row["mood"], scene_entity=row["scene"], user_pick=user_pick)
+
+    # A user pick clears keep_off, and keep_on for Sleep, before any select write.
+
+    if user_pick and row["keep_off"]:
+        note_branch("clear keep_off")
+        await run.call("input_boolean", "turn_off", entities=row["keep_off"])
+    if user_pick and scene == SCENE_SLEEP and row["keep_on"]:
+        note_branch("clear keep_on")
+        await run.call("input_boolean", "turn_off", entities=row["keep_on"])
+
+    if states(run.hass, row["mood"]) != mood:
+        note_branch("set mood")
+        await run.call("input_select", "select_option", {"option": mood}, entities=row["mood"])
+        hass, select = run.hass, row["scene"]
+        blanked = await wait_for(hass, select, lambda: states(hass, select) == s.blank_option, s.handshake_timeout)
+        listed = await wait_for(hass, select, lambda: scene in (state_attr(hass, select, "options") or []), s.handshake_timeout)
+        note_read(blanked=blanked, listed=listed)
+    await run.call("input_select", "select_option", {"option": scene}, entities=row["scene"])
+
+
+# --- toggle_light_with_override_booleans ---------------------------------------
+
+
+def tracker_of(s: AreaStateSettings, keep_on: str) -> str:
+    """The tracker an area's keep_on boolean names, or '' when it does not fit the pattern."""
+    head, _, tail = s.keep_on_pattern.partition("{slug}")
+    if not (keep_on.startswith(head) and keep_on.endswith(tail)) or len(keep_on) <= len(head) + len(tail):
+        return ""
+    return s.tracker.format(slug=keep_on[len(head) : len(keep_on) - len(tail)])
+
+
+async def toggle_light_with_override_booleans(run: Run, data: Mapping[str, Any]) -> None:
+    s, hass = settings(run), run.hass
+    keep_on, keep_off = data.get("keep_on_entity"), data.get("keep_off_entity")
+    direction = data.get("direction", INVERT)
+    tracker = tracker_of(s, str(keep_on))
+    current = states(hass, tracker) if tracker else "unknown"
+    lights_on = is_state(hass, data.get("light_entity"), STATE_ON)
+    rest = current.split("/", 1)[1] if "/" in current else ""
+    suffix = rest if ":" in rest else s.default_suffix
+    shown = hass.states.get(tracker) if tracker else None
+    fresh = current not in MISSING and shown is not None and (dt_util.utcnow() - shown.last_changed).total_seconds() < s.tracker_fresh_seconds
+    declared_on = current.startswith(ON_PREFIXES) if fresh else lights_on
+    want_off = declared_on if direction == INVERT else not lights_on
+    note_read(tracker=tracker, current=current, lights_on=lights_on, fresh=fresh, want_off=want_off)
+
+    if current not in MISSING and not fresh and lights_on != current.startswith(ON_PREFIXES) and direction == INVERT:
+        note_branch("sync tracker")
+        await run.call("input_text", "set_value", {"value": ("on/" if lights_on else "off/") + suffix}, entities=tracker)
+
+    if want_off:
+        note_branch("keep off")
+        await run.call("input_boolean", "turn_off", entities=keep_on)
+        await run.call("input_boolean", "turn_on", entities=keep_off)
+    else:
+        note_branch("keep on")
+        await run.call("input_boolean", "turn_off", entities=keep_off)
+        await run.call("input_boolean", "turn_on", entities=keep_on)
+
+
+# --- randomize_area_scene ------------------------------------------------------
+
+
+def choose(pick: Any, items: list[str]) -> str:
+    """A random item, or '' from an empty list."""
+    return pick.choice(items) if items else ""
+
+
+def is_number(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def time_fit_target(hass: HomeAssistant, rand: Mapping[str, Any]) -> float:
+    """T on the perceived-brightness scale for the sun position now; 50 without one."""
+    sun = states(hass, rand["sun_sensor"])
+    if not is_number(sun):
+        return 50
+    c = min(max(float(sun), -1), 1)
+    lo, hi = rand["fit"]["lo"], rand["fit"]["hi"]
+    return round(lo + (hi - lo) * (c + 1) / 2, 1)
+
+
+def fit_window(pool: list[str], pn: Mapping[str, int], target: float, tolerance: float, min_pool: int) -> float:
+    """Widen by 5 each side until `min_pool` scenes fit or the window spans 0-100."""
+    width = tolerance
+    for k in range(21):
+        width = tolerance + 5 * k
+        fits = sum(1 for s in pool if abs(pn[s] - target) <= width)
+        if fits >= min_pool or (target - width <= 0 and target + width >= 100):
+            break
+    return width
+
+
+async def randomize_area_scene(run: Run, data: Mapping[str, Any]) -> None:
+    s, hass = settings(run), run.hass
+    rand, pick = s.randomizer, rng(hass)
+    area, mode = data.get("area_name"), data.get("mode")
+    row = area_row(s, area)
+    current_mood = states(hass, row["mood"])
+    current_scene = states(hass, row["scene"])
+    listed = state_attr(hass, row["scene"], "options") or []
+    presets = {name: list(mood.scenes) for name, mood in run.catalogue.moods.items()}
+
+    # Within the current mood, pick only scenes the scene select lists now.
+    # When it lists none of the mood's catalogue scenes, the catalogue list stands.
+
+    if current_mood in presets:
+        presets[current_mood] = [sc for sc in presets[current_mood] if sc in listed] or presets[current_mood]
+    configured = [*rand["base_moods"], *(m for m, toggle in rand["seasonal"].items() if is_state(hass, toggle, STATE_ON))]
+    moods = [m for m in configured if m in presets]
+    if unknown := [m for m in configured if m not in presets]:
+        note_read(unknown_moods=unknown)
+    non_adaptive = [m for m in moods if m != MOOD_ADAPTIVE]
+    colorful = [m for m in moods if m not in rand["neutral_moods"]]
+
+    fit_scene = fit_mood = ""
+    if mode == TIME_FIT:
+        pn = rand["pn"]
+        candidates: list[str] = []
+        for m in non_adaptive:
+            candidates += [sc for sc in presets[m] if sc in pn and sc not in candidates]
+        target = time_fit_target(hass, rand)
+        width = fit_window(
+            candidates, pn, target, to_float(data.get("tolerance", rand["tolerance"]), rand["tolerance"]), to_int(data.get("min_pool", rand["min_pool"]), rand["min_pool"])
+        )
+        fitting = [sc for sc in candidates if abs(pn[sc] - target) <= width]
+        choices = [sc for sc in fitting if sc != current_scene] or fitting
+        fit_scene = pick.choice(choices) if choices else ""
+        fit_mood = next((m for m in non_adaptive if fit_scene in presets[m]), "")
+        note_read(fit_t=target, fit_window=width, fit_pool_size=len(fitting))
+
+    asked = data.get("mood", "") or ""
+    if mode == "within_mood":
+        mood = asked if asked in presets else current_mood
+    elif mode == "any_mood":
+        mood = choose(pick, moods)
+    elif mode == "any_non_adaptive":
+        mood = choose(pick, non_adaptive)
+    elif mode == "colorful":
+        mood = choose(pick, colorful)
+    elif mode == TIME_FIT:
+        mood = fit_mood or choose(pick, non_adaptive)
+    else:
+        mood = current_mood
+    if mood not in presets or not presets[mood]:
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_scenes", translation_placeholders={"mood": str(mood)})
+    if mode == TIME_FIT and fit_scene and mood == fit_mood:
+        scene = fit_scene
+    else:
+        others = [sc for sc in presets[mood] if sc != current_scene]
+        scene = pick.choice(others or presets[mood])
+    note_read(mood=mood, scene=scene)
+    await call_route(
+        run,
+        s.routes["set_area_mood_scene"],
+        {"area_name": area, "mood": mood, "scene": scene, "keep_overrides": flag(data.get("keep_overrides", False))},
+    )
+
+
+# --- scene browser -------------------------------------------------------------
+
+
+def area_list(raw: Any) -> list[str]:
+    """The script's `area_list`: split, trimmed, lowercased, blanks dropped, unique."""
+    items = raw.split(",") if isinstance(raw, str) else list(raw)
+    out: list[str] = []
+    for item in items:
+        name = str(item).strip().lower()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+async def checked_areas(run: Run, data: Mapping[str, Any], step: str, detail: str) -> list[str]:
+    """The sent area list.
+
+    An empty or unknown list logs an error under the script's logger and
+    returns no areas. The script aborts there with `stop` and `error: true`,
+    which a top-level script run swallows, so the caller sees no exception.
+    """
+    logger = f"script.{step}"
+    names = area_list(data["areas"])
+    known = [row["area_name"] for row in settings(run).browser["areas"]]
+    unknown = [n for n in names if n not in known]
+    if not names:
+        message = f"{step}: areas was sent but is empty ({detail})"
+        await run.call("system_log", "write", {"level": "error", "logger": logger, "message": message})
+        note_branch("stop: areas was sent but is empty")
+        return []
+    if unknown:
+        message = f"{step}: unknown area(s) {', '.join(unknown)}; valid: {', '.join(known)}"
+        await run.call("system_log", "write", {"level": "error", "logger": logger, "message": message})
+        note_branch("stop: unknown area name in areas")
+        return []
+    return names
+
+
+def sent(data: Mapping[str, Any], key: str) -> bool:
+    return data.get(key) is not None
+
+
+def toggled(run: Run) -> list[str]:
+    return [row["area_name"] for row in settings(run).browser["areas"] if is_state(run.hass, row["toggle"], STATE_ON)]
+
+
+async def scene_browser_apply(run: Run, data: Mapping[str, Any]) -> None:
+    s = settings(run)
+    route = s.routes["set_area_mood_scene"]
+    mood, scene = data.get("mood"), data.get("scene")
+    if sent(data, "areas"):
+        note_branch("areas")
+        for name in await checked_areas(run, data, "scene_browser_apply", f"mood {mood}, scene {scene}"):
+            await start(run, route, {"area_name": name, "mood": mood, "scene": scene})
+        return
+    if data.get("source", "view") == "popup":
+        view = data.get("view", s.browser["default_view"])
+        select = s.browser["target"].format(view=view)
+        if states(run.hass, select) in (*MISSING, "none"):
+            note_branch("unknown surface")
+            return
+        note_branch("popup")
+        await start(run, route, {"area_name": states(run.hass, select), "mood": mood, "scene": scene})
+        return
+    note_branch("view")
+    for name in toggled(run):
+        await start(run, route, {"area_name": name, "mood": mood, "scene": scene})
+
+
+async def scene_browser_randomize(run: Run, data: Mapping[str, Any]) -> None:
+    s = settings(run)
+    rand, route = s.randomizer, s.routes["randomize_area_scene"]
+    view = data.get("view", "")
+    fit_on = str(data.get("fit", "off")).lower() == "time"
+    forward = {
+        "mode": TIME_FIT if fit_on else "within_mood",
+        "mood": "" if fit_on else data.get("mood", ""),
+        "tolerance": to_float(data.get("tolerance", rand["tolerance"]), rand["tolerance"]),
+        "min_pool": to_int(data.get("min_pool", rand["min_pool"]), rand["min_pool"]),
+    }
+    if sent(data, "areas"):
+        note_branch("areas")
+        detail = f"mood {data.get('mood', '')}, fit {data.get('fit', 'off')}"
+        for name in await checked_areas(run, data, "scene_browser_randomize", detail):
+            await start(run, route, {"area_name": name, **forward})
+        return
+    targets = s.browser["randomize_targets"]
+    if view in targets:
+        note_branch("popup")
+        await start(run, route, {"area_name": states(run.hass, targets[view]), **forward})
+        return
+    note_branch("view")
+    for name in toggled(run):
+        await start(run, route, {"area_name": name, **forward})
+
+
+async def scene_browser_randomize_favourites(run: Run, data: Mapping[str, Any]) -> None:
+    s = settings(run)
+    favourites = list(data.get("favourites") or [])
+    exclude = data.get("exclude", "")
+    pool = [f for f in favourites if f != exclude] or favourites
+    pick = rng(run.hass).choice(pool) if pool else ""
+    mood, _, scene = pick.partition(" / ") if " / " in pick else ("", "", "")
+    note_read(pick=pick)
+    if not (mood and scene):
+        note_branch("no pick")
+        return
+    if sent(data, "areas"):
+        await call_route(run, s.routes["scene_browser_apply"], {"mood": mood, "scene": scene, "areas": data["areas"]})
+        return
+    await call_route(
+        run,
+        s.routes["scene_browser_apply"],
+        {"mood": mood, "scene": scene, "source": data.get("source", "view"), "view": data.get("view", s.browser["default_view"])},
+    )
+
+
+async def scene_browser_select_occupied(run: Run, data: Mapping[str, Any]) -> None:
+    rows = settings(run).browser["occupied"]
+
+    def write(row: Mapping[str, Any]) -> Awaitable[None]:
+        on = any(is_state(run.hass, p, STATE_ON) for p in row["presence"])
+        return run.call("input_boolean", "turn_on" if on else "turn_off", entities=row["toggle"])
+
+    await asyncio.gather(*(write(row) for row in rows))
+
+
+AREA_STATE_STEPS: dict[str, Callable[[Run, Mapping[str, Any]], Awaitable[None]]] = {
+    "set_area_mood_scene": set_area_mood_scene,
+    "toggle_light_with_override_booleans": toggle_light_with_override_booleans,
+    "randomize_area_scene": randomize_area_scene,
+    "scene_browser_apply": scene_browser_apply,
+    "scene_browser_randomize": scene_browser_randomize,
+    "scene_browser_randomize_favourites": scene_browser_randomize_favourites,
+    "scene_browser_select_occupied": scene_browser_select_occupied,
+}

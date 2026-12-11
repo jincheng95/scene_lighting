@@ -224,6 +224,39 @@ input.toggle:disabled { cursor: default; }
 }
 .thumb.big { width: calc(var(--ha-space-10) * 4); }
 .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.contents { display: contents; }
+
+.image-previews { align-items: flex-end; }
+.hero-box {
+  display: block; flex: 1 1 calc(var(--ha-space-10) * 8); max-width: calc(var(--ha-space-10) * 12); overflow: hidden;
+  aspect-ratio: 16 / 9; border-radius: var(--ha-border-radius-md);
+  background: color-mix(in srgb, var(--primary-text-color) 8%, var(--sl-card));
+}
+.hero-box img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.thumb.crop { width: calc(var(--ha-space-10) * 3); }
+.style-tiles { display: flex; flex-wrap: wrap; gap: var(--ha-space-2); }
+.style-tile {
+  display: inline-flex; flex-direction: column; gap: var(--ha-space-1); align-items: center;
+  padding: var(--ha-space-1); border: 2px solid transparent; border-radius: var(--ha-border-radius-md);
+  background: none; color: var(--primary-text-color); font: inherit; font-size: var(--ha-font-size-s); cursor: pointer;
+}
+.style-tile .thumb { width: calc(var(--ha-space-10) * 2.5); }
+.style-tile[aria-pressed="true"] { border-color: var(--primary-color); }
+.style-tile:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.focal-box {
+  position: relative; width: 100%; max-width: calc(var(--ha-space-10) * 12); aspect-ratio: 3 / 2; cursor: crosshair;
+  border-radius: var(--ha-border-radius-md); overflow: hidden;
+  background: color-mix(in srgb, var(--primary-text-color) 8%, var(--sl-card));
+}
+.focal-box img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.focal-mark {
+  position: absolute; width: var(--ha-space-5); height: var(--ha-space-5); transform: translate(-50%, -50%); pointer-events: none;
+  border: 2px solid var(--text-primary-color); border-radius: var(--ha-border-radius-circle);
+  box-shadow: 0 0 0 2px var(--primary-color);
+}
+.focal-mark[hidden] { display: none; }
+progress[hidden] { display: none; }
+.match-table td:first-child { white-space: nowrap; }
 .scene-list.hide-images .thumb, .scene-list.hide-palettes .swatches { display: none; }
 .field-path { display: block; margin-top: var(--ha-space-1); font-family: var(--sl-mono); font-size: var(--ha-font-size-xs); color: var(--secondary-text-color); }
 .unit { color: var(--secondary-text-color); }

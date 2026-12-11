@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
+from ..art import STYLES
 from ..colour import DEFAULT_GAMMA, DEFAULT_GREEN_GAIN
 from ..const import COMPUTED_MOODS, ROLES, SECTION_DEFAULTS, SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES, SECTIONS
 
@@ -143,13 +144,70 @@ SCENE_SOURCES: tuple[tuple[str, str], ...] = (
 )
 
 
+IMAGE_AUTO = "auto"
+IMAGE_PHOTO = "photo"
+IMAGE_WAVES = "waves"
+IMAGE_MODES = (IMAGE_AUTO, IMAGE_PHOTO, IMAGE_WAVES)
+DEFAULT_FOCAL = (0.5, 0.5)
+
+
+@dataclass(frozen=True, slots=True)
+class ImageSetting:
+    """How one scene's image is chosen. No painter reads it.
+
+    - `mode`: `auto` follows `defaults.panel.image_mode`; `photo` serves the
+      photo when there is one; `waves` always serves wave art.
+    - `style`: a wave style, or "" for the house default.
+    - `focal`: the point of the photo that crops keep in view, each axis 0 to 1.
+
+    Only fields off their default are stored.
+    """
+
+    mode: str = IMAGE_AUTO
+    style: str = ""
+    focal: tuple[float, float] = DEFAULT_FOCAL
+
+    FIELDS = ("mode", "style", "focal")
+
+    @classmethod
+    def from_dict(cls, raw: Any, path: str) -> ImageSetting:
+        raw = _mapping(raw, path)
+        _no_extra(raw, cls.FIELDS, path)
+        mode = raw.get("mode", IMAGE_AUTO)
+        if mode not in IMAGE_MODES:
+            raise CatalogueError(f"{path}.mode", f"expected one of {', '.join(IMAGE_MODES)}, got {mode!r}")
+        style = raw.get("style", "")
+        if style != "" and style not in STYLES:
+            raise CatalogueError(f"{path}.style", f"expected one of {', '.join(STYLES)} or empty, got {style!r}")
+        focal = raw.get("focal", list(DEFAULT_FOCAL))
+        if not isinstance(focal, (list, tuple)) or len(focal) != 2:
+            raise CatalogueError(f"{path}.focal", "expected [x, y]")
+        x, y = (_number(v, f"{path}.focal[{i}]", 0, 1) for i, v in enumerate(focal))
+        return cls(mode=mode, style=style, focal=(x, y))
+
+    @property
+    def is_default(self) -> bool:
+        return self == ImageSetting()
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if self.mode != IMAGE_AUTO:
+            out["mode"] = self.mode
+        if self.style:
+            out["style"] = self.style
+        if self.focal != DEFAULT_FOCAL:
+            out["focal"] = list(self.focal)
+        return out
+
+
 @dataclass(slots=True)
 class Scene:
     """A scene preset: the SP preset id, levels, palette and where it comes from.
 
     `source` is `scene_presets` for a scene from the Scene Presets (Hue)
     library and `custom` for a scene defined in this house. Only `custom`
-    is stored; the default stays absent.
+    is stored; the default stays absent. `image` is stored only when it
+    differs from the default.
     """
 
     sp_preset_id: str = ""
@@ -160,8 +218,9 @@ class Scene:
     dominant: list[int] = field(default_factory=list)
     effects: dict[str, str] = field(default_factory=dict)
     source: str = SOURCE_SCENE_PRESETS
+    image: ImageSetting = field(default_factory=ImageSetting)
 
-    FIELDS = ("sp_preset_id", "bri", "warm", "lights", "rgb", "dominant", "effects", "source")
+    FIELDS = ("sp_preset_id", "bri", "warm", "lights", "rgb", "dominant", "effects", "source", "image")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> Scene:
@@ -201,6 +260,7 @@ class Scene:
             dominant=dominant,
             effects=effects,
             source=source,
+            image=ImageSetting.from_dict(raw.get("image", {}), f"{path}.image"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -217,6 +277,8 @@ class Scene:
             out["effects"] = dict(self.effects)
         if self.source != SOURCE_SCENE_PRESETS:
             out["source"] = self.source
+        if not self.image.is_default:
+            out["image"] = self.image.to_dict()
         return out
 
 
@@ -841,30 +903,38 @@ class AreaStateSettings:
 
 @dataclass(slots=True)
 class PanelSettings:
-    """How the admin panel shows scenes. No painter reads it.
+    """How scene images are chosen. No painter reads it.
 
-    - `scene_image_url` is an image URL with a `{scene}` placeholder that the
-      panel fills with the URL-encoded scene name. Empty shows no images.
-    - `scene_image_overrides` maps a scene name to a URL used instead.
+    - `image_mode` is the house default for a scene whose own mode is `auto`:
+      `auto` and `photo` serve a photo when there is one, else wave art;
+      `waves` always serves wave art.
+    - `wave_style` is the house wave style.
+
+    The 0.2.0 keys `scene_image_url` and `scene_image_overrides` are read
+    and dropped, so a store that still has them loads and loses them on the
+    next save.
     """
 
-    scene_image_url: str = ""
-    scene_image_overrides: dict[str, str] = field(default_factory=dict)
+    image_mode: str = IMAGE_AUTO
+    wave_style: str = STYLES[0]
 
-    FIELDS = ("scene_image_url", "scene_image_overrides")
+    FIELDS = ("image_mode", "wave_style")
+    RETIRED = ("scene_image_url", "scene_image_overrides")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> PanelSettings:
-        raw = _mapping(raw, path)
+        raw = {k: v for k, v in _mapping(raw, path).items() if k not in cls.RETIRED}
         _no_extra(raw, cls.FIELDS, path)
-        url = _str(raw.get("scene_image_url", ""), f"{path}.scene_image_url", empty=True)
-        if url and "{scene}" not in url:
-            raise CatalogueError(f"{path}.scene_image_url", "needs a {scene} placeholder, or leave it empty")
-        overrides = _str_map(raw.get("scene_image_overrides", {}), f"{path}.scene_image_overrides")
-        return cls(scene_image_url=url, scene_image_overrides=overrides)
+        mode = raw.get("image_mode", IMAGE_AUTO)
+        if mode not in IMAGE_MODES:
+            raise CatalogueError(f"{path}.image_mode", f"expected one of {', '.join(IMAGE_MODES)}, got {mode!r}")
+        style = raw.get("wave_style", STYLES[0])
+        if style not in STYLES:
+            raise CatalogueError(f"{path}.wave_style", f"expected one of {', '.join(STYLES)}, got {style!r}")
+        return cls(image_mode=mode, wave_style=style)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"scene_image_url": self.scene_image_url, "scene_image_overrides": dict(self.scene_image_overrides)}
+        return {"image_mode": self.image_mode, "wave_style": self.wave_style}
 
 
 @dataclass(slots=True)

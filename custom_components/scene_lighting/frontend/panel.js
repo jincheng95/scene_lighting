@@ -36,6 +36,7 @@ class SceneLightingPanel extends HTMLElement {
     this._tab = "scenes";
     this._catalogue = null;
     this._lights = null;
+    this._images = null;
     this._onBeforeUnload = (ev) => {
       if (this._anyDirty()) {
         ev.preventDefault();
@@ -90,8 +91,10 @@ class SceneLightingPanel extends HTMLElement {
       toast: (text) => this._toast(text),
       catalogue: (force) => this._loadCatalogue(force),
       lights: (force) => this._loadLights(force),
+      images: (force) => this._loadImages(force),
       invalidate: () => {
         this._catalogue = null;
+        this._images = null;
       },
       errorText,
     };
@@ -100,6 +103,11 @@ class SceneLightingPanel extends HTMLElement {
   _loadCatalogue(force) {
     if (force || !this._catalogue) this._catalogue = this.api.catalogue().catch((err) => ((this._catalogue = null), Promise.reject(err)));
     return this._catalogue;
+  }
+
+  _loadImages(force) {
+    if (force || !this._images) this._images = this.api.images().catch((err) => ((this._images = null), Promise.reject(err)));
+    return this._images;
   }
 
   _loadLights(force) {

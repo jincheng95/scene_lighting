@@ -10,6 +10,7 @@ import { button, toggleSwitch } from "../lib/controls.js";
 import { clone, deepEqual } from "../lib/diff.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
+import { sampleScene, svgDataUrl } from "../lib/images.js";
 import { parseServerError, validateDefaultRoles } from "../lib/scene.js";
 import { roleEditor } from "./role-editor.js";
 
@@ -217,6 +218,14 @@ export class DefaultsView {
         });
       case "number":
         return h("span", { class: "row" }, this.numberInput(value, set, at, f), f.unit ? h("span", { class: "unit" }, f.unit) : null);
+      case "select":
+        return h(
+          "select",
+          { "aria-label": f.label, onchange: (ev) => set(ev.target.value) },
+          (f.options || []).map((o) => h("option", { value: o.value, selected: o.value === value }, o.title)),
+        );
+      case "wave_style":
+        return this.styleTiles(f, value, set);
       case "text":
       case "entity":
       case "template":
@@ -399,6 +408,43 @@ export class DefaultsView {
         this.render();
       }, "small"),
     );
+  }
+
+  // Wave style tiles, each drawn for a sample scene's palette.
+
+  styleTiles(f, value, set) {
+    const tiles = (f.options || []).map((o) => {
+      const img = h("img", { alt: "", decoding: "async", "data-style": o.value });
+      return h(
+        "button",
+        {
+          type: "button",
+          class: "style-tile",
+          "aria-pressed": String(o.value === value),
+          onclick: (ev) => {
+            set(o.value);
+            for (const b of ev.currentTarget.parentElement.children) b.setAttribute("aria-pressed", String(b === ev.currentTarget));
+          },
+        },
+        h("span", { class: "thumb" }, img),
+        h("span", null, o.title),
+      );
+    });
+    const group = h("div", { class: "style-tiles", role: "group", "aria-label": f.label }, tiles);
+    this.loadStyleArt(group);
+    return group;
+  }
+
+  async loadStyleArt(group) {
+    if (!this.styleArt) {
+      const scene = sampleScene(this.data.scenes);
+      this.styleArt = this.ctx.api
+        .previewArt(scene, null, "thumb")
+        .then((r) => Object.fromEntries(Object.entries(r.svg).map(([s, svg]) => [s, svgDataUrl(svg)])))
+        .catch(() => ((this.styleArt = null), {}));
+    }
+    const art = await this.styleArt;
+    for (const img of group.querySelectorAll("img[data-style]")) if (art[img.dataset.style]) img.src = art[img.dataset.style];
   }
 
   jsonBox(value, set, at = "record") {

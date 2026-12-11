@@ -16,6 +16,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .catalogue import CatalogueError, CatalogueStore
 from .const import DOMAIN
+from .image_http import async_setup_image_views
 from .painters import async_setup_painters
 from .panel import async_register_panel, async_unregister_panel
 from .services import async_setup_services, loaded_store
@@ -35,6 +36,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_setup_services(hass)
     async_setup_painters(hass, loaded_store)
     async_setup_websocket(hass)
+    async_setup_image_views(hass)
     return True
 
 

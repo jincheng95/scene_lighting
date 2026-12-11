@@ -1,6 +1,8 @@
 // Scene and WLED role map logic with no DOM: validation that mirrors
 // catalogue/schema.py, colour conversion, and role map keys.
 
+import { normaliseImage, validateImage } from "./images.js";
+
 export const ROLES = ["featured", "ambient", "functional"];
 const ENTITY_ID = /^[a-z0-9_]+\.[a-z0-9_]+$/;
 
@@ -41,6 +43,7 @@ export function validateScene(name, record) {
     if (!ENTITY_ID.test(entity)) errors.push({ path: `${at}.effects`, message: `${JSON.stringify(entity)} is not an entity id` });
     if (typeof effect !== "string" || !effect) errors.push({ path: `${at}.effects.${entity}`, message: "expected an effect name" });
   }
+  errors.push(...validateImage(`${at}.image`, record.image));
   return errors;
 }
 
@@ -196,19 +199,7 @@ export function normaliseScene(record) {
   if (record.dominant && record.dominant.length) out.dominant = [...record.dominant];
   if (record.effects && Object.keys(record.effects).length) out.effects = { ...record.effects };
   if (sceneSource(record) !== DEFAULT_SOURCE) out.source = record.source;
+  const image = normaliseImage(record.image);
+  if (Object.keys(image).length) out.image = image;
   return out;
-}
-
-// The image URL of a scene from defaults.panel: an override, else the
-// template with the URL-encoded name, else none.
-
-export function sceneImageUrl(panel, name) {
-  const own = panel?.scene_image_overrides?.[name];
-  if (own) return own;
-  const template = panel?.scene_image_url || "";
-  return template.includes("{scene}") ? template.split("{scene}").join(encodeURIComponent(name)) : "";
-}
-
-export function hasSceneImages(panel) {
-  return Boolean(panel?.scene_image_url) || Object.keys(panel?.scene_image_overrides || {}).length > 0;
 }

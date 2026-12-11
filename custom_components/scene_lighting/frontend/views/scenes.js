@@ -3,6 +3,7 @@
 // records. Its rows show the bounds from defaults.areas.preset_bounds, where
 // 0 or a missing entry leaves the area's own bound, and link to Areas & defaults.
 //
+// Each row shows the scene's served thumbnail: its photo or its wave art.
 // Images and palettes can be hidden; the choice and each mood's collapsed
 // state persist in localStorage and apply before the first paint.
 
@@ -10,7 +11,7 @@ import { button, sceneThumb, swatch, toggleSwitch } from "../lib/controls.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
 import { loadPref, savePref } from "../lib/prefs.js";
-import { DEFAULT_SOURCE, hasSceneImages, roleKey, sceneImageUrl, sceneSource } from "../lib/scene.js";
+import { DEFAULT_SOURCE, roleKey, sceneSource } from "../lib/scene.js";
 
 const UNLISTED = "\u0000unlisted";
 const SHOW_KEY = "scenes.show";
@@ -34,6 +35,7 @@ export class ScenesView {
       replace(this.el, errorBox(this.ctx.errorText(err)));
       return;
     }
+    this.images = await this.ctx.images().catch(() => null);
     this.render();
   }
 
@@ -73,9 +75,8 @@ export class ScenesView {
       h("option", { value: "", selected: this.source === "" }, "All sources"),
       (this.data.scene_sources || []).map((s) => h("option", { value: s.value, selected: this.source === s.value }, s.title)),
     );
-    const images = hasSceneImages(this.data.defaults?.panel);
     this.listEl = h("div", {
-      class: ["scene-list", images && this.visible.images ? "" : "hide-images", this.visible.palettes ? "" : "hide-palettes"].filter(Boolean).join(" "),
+      class: ["scene-list", this.visible.images ? "" : "hide-images", this.visible.palettes ? "" : "hide-palettes"].filter(Boolean).join(" "),
     });
     replace(
       this.el,
@@ -93,7 +94,7 @@ export class ScenesView {
         h(
           "div",
           { class: "row" },
-          images ? toggleSwitch(this.visible.images, (on) => this.setVisible("images", on), "Images") : null,
+          toggleSwitch(this.visible.images, (on) => this.setVisible("images", on), "Images"),
           toggleSwitch(this.visible.palettes, (on) => this.setVisible("palettes", on), "Palettes"),
           this.folds.controls(),
         ),
@@ -147,8 +148,8 @@ export class ScenesView {
   }
 
   thumb(name) {
-    const panel = this.data.defaults?.panel;
-    return hasSceneImages(panel) ? sceneThumb(sceneImageUrl(panel, name)) : null;
+    const info = this.images?.images?.[name];
+    return sceneThumb(info ? this.ctx.api.imageUrl("thumb", name, info.revision) : "");
   }
 
   computedRow(name) {

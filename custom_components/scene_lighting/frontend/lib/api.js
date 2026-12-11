@@ -1,4 +1,7 @@
-// Websocket calls to the integration. Every panel read and write goes through here.
+// Calls to the integration. Every panel read and write goes through here:
+// websocket commands, plus the image upload over HTTP.
+
+import { UPLOAD_PATH, imagePath, uploadErrorText } from "./images.js";
 
 const DOMAIN = "scene_lighting";
 
@@ -54,6 +57,66 @@ export class Api {
     if (area) payload.area = area;
     if (limit) payload.limit = limit;
     return this.ws("decisions/list", payload);
+  }
+
+  renameScene(key, newKey) {
+    return this.ws("catalogue/rename", { key, new_key: newKey });
+  }
+
+  // --- Scene images ---
+
+  images() {
+    return this.ws("images/list");
+  }
+
+  deleteImage(scene) {
+    return this.ws("images/delete", { scene });
+  }
+
+  importImages(path, dryRun, overwrite = false) {
+    return this.ws("images/import_folder", { path, dry_run: dryRun, overwrite });
+  }
+
+  // Wave art in every style; `rgb` draws an unsaved palette.
+
+  previewArt(scene, rgb, size = "thumb") {
+    return this.ws("images/preview", { scene, size, ...(rgb && rgb.length ? { rgb } : {}) });
+  }
+
+  imageUrl(size, scene, revision) {
+    const hass = this.getHass();
+    const path = imagePath(size, scene, revision);
+    return hass?.hassUrl ? hass.hassUrl(path) : path;
+  }
+
+  // The one HTTP write: a multipart upload with progress. The dev harness
+  // answers through `hass.sceneLightingUpload` instead.
+
+  async uploadImage(scene, file, onProgress) {
+    const hass = this.getHass();
+    if (hass.sceneLightingUpload) return hass.sceneLightingUpload(scene, file, onProgress);
+    if (hass.auth?.expired) await hass.auth.refreshAccessToken();
+    const form = new FormData();
+    form.append("scene", scene);
+    form.append("file", file);
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", hass.hassUrl ? hass.hassUrl(UPLOAD_PATH) : UPLOAD_PATH);
+      xhr.setRequestHeader("Authorization", `Bearer ${hass.auth?.accessToken}`);
+      xhr.upload.addEventListener("progress", (ev) => ev.lengthComputable && onProgress?.(ev.loaded / ev.total));
+      xhr.addEventListener("load", () => {
+        let body = null;
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {
+          // A proxy error page is not JSON; the status speaks for it.
+        }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+        else reject({ code: body?.code || String(xhr.status), message: uploadErrorText(xhr.status, body) });
+      });
+      xhr.addEventListener("error", () => reject({ code: "network", message: "The upload failed; check the connection." }));
+      xhr.send(form);
+    });
   }
 }
 

@@ -2,8 +2,11 @@
 // shows a dry-run diff before it applies. The dry run fetches a fresh export
 // for the line diff and keeps the catalogue revision it ran against; the
 // server refuses an apply once the catalogue has moved on.
+//
+// Scene photos come in from a folder in the config directory: a dry run lists
+// the matches, then the import copies them.
 
-import { button } from "../lib/controls.js";
+import { button, checkbox } from "../lib/controls.js";
 import { compactDiff, diffIsEmpty, lineDiff, summariseDiff } from "../lib/diff.js";
 import { download, errorBox, h, replace } from "../lib/dom.js";
 
@@ -14,6 +17,9 @@ export class TransferView {
     this.exported = null;
     this.staged = {};
     this.dry = null;
+    this.folder = "";
+    this.overwrite = false;
+    this.matches = null;
   }
 
   isDirty() {
@@ -32,6 +38,7 @@ export class TransferView {
   render() {
     this.exportEl = h("div");
     this.importEl = h("div");
+    this.folderEl = h("div");
     replace(
       this.el,
       h(
@@ -49,9 +56,71 @@ export class TransferView {
         h("p", { class: "muted" }, "Pick YAML files or paste one. A dry run shows what would change; nothing applies until you confirm."),
         this.importEl,
       ),
+      h(
+        "div",
+        { class: "card" },
+        h("h2", null, "Scene photos from a folder"),
+        h("p", { class: "muted" }, "A file whose name, without extension, equals a scene name becomes that scene's photo. Case does not matter. JPEG and PNG win over WebP; thumbnail folders count only when no full-size file exists."),
+        h(
+          "div",
+          { class: "row" },
+          h("input", { type: "text", class: "grow", value: this.folder, placeholder: "Folder inside the config folder, such as www/images", "aria-label": "Folder inside the config folder", oninput: (ev) => ((this.folder = ev.target.value), (this.matches = null)) }),
+          checkbox(this.overwrite, (v) => (this.overwrite = v), "Replace existing photos"),
+          button("Dry run", () => this.matchFolder(true), "primary"),
+        ),
+        this.folderEl,
+      ),
     );
     this.renderExport();
     this.renderImport();
+    this.renderFolder();
+  }
+
+  async matchFolder(dryRun) {
+    replace(this.folderEl, h("div", { class: "loading" }, dryRun ? "Matching…" : "Importing… large photos take a moment each."));
+    try {
+      this.matches = await this.ctx.api.importImages(this.folder, dryRun, this.overwrite);
+    } catch (err) {
+      this.matches = null;
+      replace(this.folderEl, errorBox(this.ctx.errorText(err)));
+      return;
+    }
+    if (!dryRun) {
+      this.ctx.invalidate();
+      const done = this.matches.rows.filter((r) => r.action === "imported").length;
+      this.ctx.toast(`Imported ${done} photos`);
+    }
+    this.renderFolder();
+  }
+
+  renderFolder() {
+    const m = this.matches;
+    if (!m) return;
+    const pending = m.rows.filter((r) => r.action === "import").length;
+    const actionText = { import: "will import", skip: "has a photo; skipped", imported: "imported", error: "error" };
+    replace(
+      this.folderEl,
+      h("p", null, `${m.rows.length} matches, ${m.unmatched_files.length} files without a scene, ${m.scenes_without_file.length} scenes without a file.`),
+      m.dry_run && pending ? button(`Import ${pending} photos`, () => this.matchFolder(false), "primary") : null,
+      h(
+        "div",
+        { class: "table-wrap" },
+        h(
+          "table",
+          { class: "match-table" },
+          h("thead", null, h("tr", null, h("th", null, "Scene"), h("th", null, "File"), h("th", null, "Result"))),
+          h(
+            "tbody",
+            null,
+            m.rows.map((r) =>
+              h("tr", null, h("td", null, r.scene), h("td", null, h("code", null, r.file), r.thumbnail ? h("span", { class: "chip" }, "thumbnail") : null), h("td", null, r.error || actionText[r.action])),
+            ),
+          ),
+        ),
+      ),
+      m.unmatched_files.length ? h("details", null, h("summary", null, `Files without a scene (${m.unmatched_files.length})`), h("p", null, m.unmatched_files.join(", "))) : null,
+      m.scenes_without_file.length ? h("details", null, h("summary", null, `Scenes without a file (${m.scenes_without_file.length})`), h("p", null, m.scenes_without_file.join(", "))) : null,
+    );
   }
 
   async export() {

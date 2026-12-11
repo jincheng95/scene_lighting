@@ -9,6 +9,8 @@ touches and opens collapsed.
 Controls:
 
 - `switch`, `number`, `text`: one value
+- `select`: one of `options` [{value, title}]
+- `wave_style`: one of `options`, each shown as wave art
 - `entity`: one entity id; `template`: an entity id with a placeholder
 - `lines`: a list of strings, one per line
 - `map`: key to value rows; `value` says `text` or `number`
@@ -23,7 +25,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .schema import LutSettings, PanelSettings, SleepSettings
+from ..art import STYLES
+from .schema import IMAGE_AUTO, IMAGE_PHOTO, IMAGE_WAVES, LutSettings, PanelSettings, SleepSettings
 
 
 def _f(path: str, control: str, label: str, help_text: str, **extra: Any) -> dict[str, Any]:
@@ -363,25 +366,28 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
     },
     "panel": {
         "title": "Panel",
-        "summary": "How this panel shows scenes. No paint reads it.",
+        "summary": "How scene images are chosen, in this panel and at /api/scene_lighting/image/. No paint reads it.",
         "sections": [
             _section(
                 "Scene images",
                 [
                     _f(
-                        "scene_image_url",
-                        "text",
-                        "Image address",
-                        "An image URL with {scene} where the scene name goes. Leave it empty to show no images.",
+                        "image_mode",
+                        "select",
+                        "Image",
+                        "What a scene shows when its own image setting is House default. A scene without a photo shows wave art in every mode.",
+                        options=[
+                            {"value": IMAGE_AUTO, "title": "Photo when there is one, else waves"},
+                            {"value": IMAGE_PHOTO, "title": "Photo"},
+                            {"value": IMAGE_WAVES, "title": "Waves"},
+                        ],
                     ),
                     _f(
-                        "scene_image_overrides",
-                        "map",
-                        "Per-scene images",
-                        "A scene, then an image URL used instead of the address above.",
-                        value="text",
-                        key_label="Scene",
-                        value_label="Image URL",
+                        "wave_style",
+                        "wave_style",
+                        "Wave style",
+                        "The wave art drawn from a scene's palette when the scene picks no style of its own.",
+                        options=[{"value": s, "title": s.capitalize()} for s in STYLES],
                     ),
                 ],
             ),

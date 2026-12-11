@@ -19,7 +19,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from ..const import SECTION_DEFAULTS, SECTIONS, STORAGE_KEY, STORAGE_MINOR_VERSION, STORAGE_VERSION
+from ..const import SECTION_DEFAULTS, SECTION_SCENES, SECTIONS, STORAGE_KEY, STORAGE_MINOR_VERSION, STORAGE_VERSION
 from .schema import DEFAULT_RECORD_TYPES, Catalogue, CatalogueError, Defaults, parse_record
 from .yaml_io import diff, export_files, merge, parse_files, validate_sections
 
@@ -113,6 +113,32 @@ class CatalogueStore:
             del records[key]
         await self._async_commit(catalogue)
         return True
+
+    async def async_rename_scene(self, old: str, new: str) -> dict[str, Any]:
+        """Rename a scene everywhere the catalogue names it.
+
+        The record keeps its place; mood lists, `<Mood> / <Scene>` role keys
+        and the randomizer's perceived-brightness entry follow the new name.
+        """
+        if old not in self.catalogue.scenes:
+            raise CatalogueError(f"{SECTION_SCENES}.{old}", "no such scene")
+        if not new.strip():
+            raise CatalogueError(SECTION_SCENES, "a scene needs a name")
+        if new in self.catalogue.scenes:
+            raise CatalogueError(f"{SECTION_SCENES}.{new}", "a scene with this name exists")
+        catalogue = _copy(self.catalogue)
+        catalogue.scenes = {new if k == old else k: v for k, v in catalogue.scenes.items()}
+        catalogue.moods = {
+            k: dataclasses.replace(m, scenes=[new if s == old else s for s in m.scenes]) if old in m.scenes else m for k, m in catalogue.moods.items()
+        }
+        suffix = f" / {old}"
+        catalogue.wled_roles = {(k[: -len(suffix)] + f" / {new}" if k.endswith(suffix) else k): v for k, v in catalogue.wled_roles.items()}
+        state = catalogue.defaults.area_state
+        if state is not None and old in state.randomizer["pn"]:
+            pn = {new if k == old else k: v for k, v in state.randomizer["pn"].items()}
+            catalogue.defaults.area_state = dataclasses.replace(state, randomizer={**state.randomizer, "pn": pn})
+        await self._async_commit(catalogue)
+        return catalogue.scenes[new].to_dict()
 
     async def async_export(self) -> tuple[dict[str, str], str]:
         """The catalogue as YAML files, and its revision."""

@@ -1,5 +1,5 @@
 // Scene editor: one scene's preset (levels, warm paint, palette, dominant
-// colour, native effects) and its WLED role map for one mood.
+// colour, native effects), its image and its WLED role map for one mood.
 
 import { button, checkbox, colourInput, rangeInput, sceneThumb, swatch, textInput } from "../lib/controls.js";
 import { clone, deepEqual } from "../lib/diff.js";
@@ -7,7 +7,6 @@ import { errorBox, field, h, replace } from "../lib/dom.js";
 import {
   blankScene,
   errorsAt,
-  hasSceneImages,
   missingRoles,
   moodsOfScene,
   normaliseRole,
@@ -17,13 +16,13 @@ import {
   rgbToXy,
   roleKey,
   roleKeysForScene,
-  sceneImageUrl,
   sceneSource,
   validateRoleKey,
   validateRoleSet,
   validateScene,
   xyToRgb,
 } from "../lib/scene.js";
+import { ImageCard } from "./image-card.js";
 import { roleEditor } from "./role-editor.js";
 
 export class SceneEditorView {
@@ -33,6 +32,7 @@ export class SceneEditorView {
     this.name = null;
     this.slots = new Map();
     this.serverErrors = [];
+    this.imageCard = new ImageCard(this);
   }
 
   // A new scene is dirty once its name, preset or role map moves off the
@@ -57,6 +57,7 @@ export class SceneEditorView {
       return;
     }
     this.data = data;
+    this.images = await this.ctx.images().catch(() => null);
     if (params.scene && data.scenes[params.scene]) this.load(params.scene, params.mood);
     else if (params.create) this.startNew(params.scene || "", params.mood || "");
     if (this.name === null) {
@@ -166,6 +167,20 @@ export class SceneEditorView {
   changed() {
     this.serverErrors = [];
     this.refreshStatus();
+    this.imageCard.refreshArt();
+  }
+
+  // After an upload or a removal: fresh revisions for the header and the image card.
+
+  async reloadImages() {
+    this.images = await this.ctx.images(true).catch(() => null);
+    replace(this.headerThumbEl, this.headerThumb());
+    this.imageCard.render();
+  }
+
+  headerThumb() {
+    const info = this.images?.images?.[this.name];
+    return info && !this.isNew ? sceneThumb(this.ctx.api.imageUrl("thumb", this.name, info.revision), true) : sceneThumb("", true);
   }
 
   render() {
@@ -183,7 +198,6 @@ export class SceneEditorView {
       ? field("Scene name", textInput(this.name, (v) => ((this.name = v), onInput()), { "aria-label": "Scene name" }), this.slot("name"))
       : h("h2", { class: "row" }, this.name);
 
-    const panel = this.data.defaults?.panel;
     const sourcePick = h(
       "select",
       { "aria-label": "Scene source", onchange: (ev) => ((d.source = ev.target.value), onInput()) },
@@ -193,12 +207,7 @@ export class SceneEditorView {
       "div",
       { class: "card" },
       h("div", { class: "row spread" }, title, this.dirtyChip),
-      h(
-        "div",
-        { class: "row" },
-        hasSceneImages(panel) && this.name ? sceneThumb(sceneImageUrl(panel, this.name), true) : null,
-        h("span", { class: "swatches" }, (d.rgb || []).map((c) => swatch(c, true))),
-      ),
+      h("div", { class: "row" }, (this.headerThumbEl = h("span", { class: "contents" }, this.headerThumb())), h("span", { class: "swatches" }, (d.rgb || []).map((c) => swatch(c, true)))),
       field("Source", sourcePick, h("span", { class: "help" }, "Hue · Scene Presets for a scene from the Scene Presets library, Custom for one defined in this house.")),
       h(
         "div",
@@ -206,6 +215,7 @@ export class SceneEditorView {
         this.saveBtn,
         this.revertBtn,
         this.isNew ? null : button("Duplicate", () => this.duplicate()),
+        this.isNew ? null : button("Rename", () => this.rename()),
         this.isNew ? null : button("Delete", () => this.remove(), "danger"),
         this.isNew ? null : button("Preview", () => this.ctx.open("preview", { mood: this.mood, scene: this.name })),
       ),
@@ -273,7 +283,8 @@ export class SceneEditorView {
       this.slot(`${at}.effects`),
     );
 
-    replace(this.el, header, this.bannerEl, levels, palette, this.rolesCard(), h("div", { class: "sticky-actions row" }, this.saveBtn2, h("span", { class: "muted" }, "Saving applies at once; no restart.")));
+    this.imageCard.render();
+    replace(this.el, header, this.bannerEl, this.imageCard.el, levels, palette, this.rolesCard(), h("div", { class: "sticky-actions row" }, this.saveBtn2, h("span", { class: "muted" }, "Saving applies at once; no restart.")));
     this.refreshStatus();
   }
 
@@ -426,9 +437,29 @@ export class SceneEditorView {
     }
     this.ctx.invalidate();
     this.data = await this.ctx.catalogue(true);
+    this.images = await this.ctx.images(true).catch(() => null);
     this.load(name, this.mood);
     this.render();
     this.ctx.toast(`Saved ${name}`);
+  }
+
+  async rename() {
+    if (this.isDirty() && !window.confirm("Rename discards unsaved changes. Go on?")) return;
+    const name = window.prompt("New name for the scene", this.name);
+    if (!name || name === this.name) return;
+    try {
+      await this.ctx.api.renameScene(this.name, name);
+    } catch (err) {
+      this.serverErrors = [parseServerError(this.ctx.errorText(err))];
+      this.refreshStatus();
+      return;
+    }
+    this.ctx.invalidate();
+    this.data = await this.ctx.catalogue(true);
+    this.images = await this.ctx.images(true).catch(() => null);
+    this.load(name, this.mood);
+    this.render();
+    this.ctx.toast(`Renamed to ${name}`);
   }
 
   duplicate() {
@@ -450,6 +481,7 @@ export class SceneEditorView {
     const lines = [`Delete the scene ${name}?`];
     if (inMoods.length) lines.push(`It leaves the moods ${inMoods.join(", ")}.`);
     if (keys.length) lines.push(`Its role maps go too: ${keys.join(", ")}.`);
+    if (this.images?.images?.[name]?.photo) lines.push("Its photo goes too.");
     if (!window.confirm(lines.join("\n"))) return;
     const { api } = this.ctx;
     try {

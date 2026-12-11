@@ -1,7 +1,10 @@
-"""Websocket API for the panel: catalogue, decision log, light labels and preview. Every command is admin-only."""
+"""Websocket API for the panel: catalogue, decision log, light labels, preview and scene images. Every command is admin-only."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import probatio
@@ -15,12 +18,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 
+from .art import STYLES
 from .catalogue import CatalogueChanged, CatalogueError, CatalogueStore
 from .catalogue.help import defaults_help
-from .catalogue.schema import SCENE_SOURCES
+from .catalogue.schema import IMAGE_MODES, IMAGE_WAVES, SCENE_SOURCES
 from .catalogue.yaml_io import is_empty
-from .const import COMPUTED_MOODS, DOMAIN, SECTIONS
+from .const import COMPUTED_MOODS, DOMAIN, SECTION_SCENES, SECTIONS
 from .decisions import decision_log
+from .image_http import image_root
+from .images import SIZES, ImagePlan, delete_photo, import_folder, list_images, plan_for, rename_photo, wave_svg
 from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, entity_labels, label_classes, label_groups, label_state, profile_from_hass, relabel
 from .preview import preview
 
@@ -46,7 +52,24 @@ def _store(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg:
 @callback
 def async_setup_websocket(hass: HomeAssistant) -> None:
     """Register every panel command."""
-    for handler in (ws_list, ws_get, ws_update, ws_delete, ws_export, ws_import, ws_decisions, ws_profiles, ws_lights, ws_labels_set, ws_preview):
+    for handler in (
+        ws_list,
+        ws_get,
+        ws_update,
+        ws_delete,
+        ws_rename,
+        ws_export,
+        ws_import,
+        ws_decisions,
+        ws_profiles,
+        ws_lights,
+        ws_labels_set,
+        ws_preview,
+        ws_images_list,
+        ws_images_delete,
+        ws_images_import,
+        ws_images_preview,
+    ):
         websocket_api.async_register_command(hass, handler)
 
 
@@ -118,7 +141,25 @@ async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     if not deleted:
         connection.send_error(msg["id"], ERR_NOT_FOUND, f"No {msg['section']} record {msg['key']!r}")
         return
+    if msg["section"] == SECTION_SCENES:
+        await hass.async_add_executor_job(delete_photo, image_root(hass), msg["key"])
     connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/rename", probatio.Required("key"): str, probatio.Required("new_key"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_rename(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Rename a scene in its record, moods, role keys and randomizer entry. Its photo moves with it."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        record = await store.async_rename_scene(msg["key"], msg["new_key"])
+    except CatalogueError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    await hass.async_add_executor_job(rename_photo, image_root(hass), msg["key"], msg["new_key"])
+    connection.send_result(msg["id"], {"key": msg["new_key"], "record": record})
 
 
 @websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/export"})
@@ -308,3 +349,78 @@ def ws_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
     if (store := _store(hass, connection, msg)) is None:
         return
     connection.send_result(msg["id"], preview(hass, store.catalogue, msg["mood"], msg["scene"], msg.get("area"), msg.get("entity_ids")))
+
+
+# --- Scene images --------------------------------------------------------------------
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/images/list"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_images_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Per scene: whether it has a photo, what it serves and its revision. Also the sizes and styles."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    images = await hass.async_add_executor_job(list_images, image_root(hass), store.catalogue)
+    connection.send_result(
+        msg["id"],
+        {"images": images, "sizes": {k: list(v) for k, v in SIZES.items()}, "styles": list(STYLES), "modes": list(IMAGE_MODES)},
+    )
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/images/delete", probatio.Required("scene"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_images_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Remove a scene's photo. The scene then serves wave art."""
+    if _store(hass, connection, msg) is None:
+        return
+    removed = await hass.async_add_executor_job(delete_photo, image_root(hass), msg["scene"])
+    connection.send_result(msg["id"], {"removed": removed})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/images/import_folder",
+        probatio.Required("path"): str,
+        probatio.Optional("dry_run", default=True): bool,
+        probatio.Optional("overwrite", default=False): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_images_import(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Copy a config-dir folder's images onto the scenes whose names they carry; a dry run (the default) only matches."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        result = await hass.async_add_executor_job(
+            partial(import_folder, image_root(hass), Path(hass.config.config_dir), msg["path"], store.catalogue, dry_run=msg["dry_run"], overwrite=msg["overwrite"])
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+_RGB = probatio.All([probatio.All(int, probatio.Range(min=0, max=255))], probatio.Length(min=3, max=3))
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/images/preview",
+        probatio.Required("scene"): str,
+        probatio.Optional("rgb"): probatio.All([_RGB], probatio.Length(max=32)),
+        probatio.Optional("size", default="thumb"): probatio.In(SIZES),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_images_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Wave art for a scene in every style, as SVG text. `rgb` draws an unsaved palette."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    plan = plan_for(store.catalogue, msg["scene"]) or ImagePlan(msg["scene"], IMAGE_WAVES, STYLES[0], (0.5, 0.5), ())
+    if msg.get("rgb"):
+        plan = replace(plan, palette=tuple(tuple(c) for c in msg["rgb"]))
+    connection.send_result(msg["id"], {"svg": {style: wave_svg(plan, msg["size"], style) for style in STYLES}})

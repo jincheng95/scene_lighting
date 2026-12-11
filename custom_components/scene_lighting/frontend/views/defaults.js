@@ -1,47 +1,55 @@
-// Areas & defaults: the catalogue's `defaults` records. Flat parts get form
-// fields; lists of records and deep tables get a JSON box. The server
-// validates every save against the schema.
+// Areas & defaults: the catalogue's `defaults` records, one at a time.
+//
+// The forms come from `defaults_help`, which the server sends with the
+// catalogue list: a title and summary per record, named sections, and per
+// field a path, a control, a label and help text. This file holds no field
+// prose. A field the help does not cover lands in an "Other fields" JSON box.
+// The server validates every save against the schema.
 
-import { button, checkbox } from "../lib/controls.js";
+import { button, toggleSwitch } from "../lib/controls.js";
 import { clone, deepEqual } from "../lib/diff.js";
-import { errorBox, field, h, replace } from "../lib/dom.js";
+import { errorBox, h, replace } from "../lib/dom.js";
+import { Folds } from "../lib/fold.js";
 import { parseServerError, validateDefaultRoles } from "../lib/scene.js";
 import { roleEditor } from "./role-editor.js";
 
-const RECORDS = [
-  { key: "wled_roles", title: "Default WLED roles", help: "The role map the effects layer uses for every scene without one of its own, and for each role a scene's map leaves out. It needs all three roles and cannot be removed." },
-  { key: "lut", title: "SK6812 LUT", help: "Calibration of the warm-white LUT that adaptive paint uses for lut_correction strips." },
-  { key: "sleep", title: "Sleep", help: "How the integration treats an area whose active scene is Adaptive:Sleep." },
-  { key: "adaptive", title: "Adaptive sources", help: "Where adaptive paint reads the sun position and its brightness and Kelvin bounds. {slug} stands for the area." },
-  { key: "pipeline", title: "Pipeline wiring", help: "Helpers the painters read and write, the service each sub-step calls, the verify logger and the decision log size." },
-  { key: "areas", title: "Areas", help: "Tracker and Magic Areas group templates, slug aliases, conditional excludes, the Muted rule, Sleep-as-scene areas and scene bounds." },
-  { key: "area_state", title: "Area state", help: "Mood and scene helpers per area, the randomizer tables and the scene browser tables." },
+const BOUND_COLUMNS = [
+  ["bri_min", "Lowest %"],
+  ["bri_max", "Highest %"],
+  ["k_min", "Warmest K"],
+  ["k_max", "Coolest K"],
 ];
 
-const FIELD_HELP = {
-  keep_dark_lights_dark_on_entry: "A paint that moves a lit area into Sleep lights no dark light (behaviour change A1).",
-  enforce_baseline_on_turn_on: "A listed light turned on by hand under Sleep goes to the Sleep baseline (behaviour change A2).",
-  lights: "One entity id per line.",
-  green_gain: "Gain on the linear green residual, 0.01–10.",
-  gamma: "Device gamma, 0.1–10.",
-  sun_position_default: "Used when the sun sensor does not parse, from -1 to 1.",
-  decision_log_size: "Decisions kept per area, 1–1000.",
-  helper_slug_aliases: "Area id to the slug its helpers use.",
-  tracker_slug_aliases: "Area id to the slug its tracker uses.",
-  group_slug_aliases: "Area id to the slug its Magic Areas groups use.",
-};
+const getPath = (obj, path) => (path === "" ? obj : path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj));
 
-const isPrimitive = (v) => v === null || ["string", "number", "boolean"].includes(typeof v);
-const isFlatMap = (v) => v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every(isPrimitive);
-const isPrimitiveList = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+function setPath(obj, path, value) {
+  const keys = path.split(".");
+  const last = keys.pop();
+  let o = obj;
+  for (const k of keys) {
+    if (o[k] === null || typeof o[k] !== "object") o[k] = {};
+    o = o[k];
+  }
+  o[last] = value;
+}
+
+// Top-level keys of a record that no help field reaches.
+
+function uncovered(record, sections) {
+  const paths = sections.flatMap((s) => s.fields.map((f) => f.path));
+  if (paths.includes("")) return [];
+  const tops = new Set(paths.map((p) => p.split(".")[0]));
+  return Object.keys(record || {}).filter((k) => !tops.has(k));
+}
 
 export class DefaultsView {
   constructor(ctx) {
     this.ctx = ctx;
     this.el = h("div");
-    this.key = "wled_roles";
+    this.key = null;
     this.jsonMode = false;
     this.problems = new Map();
+    this.folds = new Folds("defaults");
   }
 
   isDirty() {
@@ -52,6 +60,10 @@ export class DefaultsView {
     this.draft = clone(this.original);
   }
 
+  get help() {
+    return this.data.defaults_help || {};
+  }
+
   async show(params = {}) {
     try {
       this.data = await this.ctx.catalogue();
@@ -59,7 +71,8 @@ export class DefaultsView {
       replace(this.el, errorBox(this.ctx.errorText(err)));
       return;
     }
-    if (!this.isDirty()) this.select(RECORDS.some((r) => r.key === params.key) ? params.key : this.key);
+    const keys = Object.keys(this.help);
+    if (!this.isDirty()) this.select(keys.includes(params.key) ? params.key : keys.includes(this.key) ? this.key : keys[0]);
     this.render();
   }
 
@@ -72,23 +85,23 @@ export class DefaultsView {
   }
 
   render() {
-    const spec = RECORDS.find((r) => r.key === this.key);
+    const spec = this.help[this.key] || { title: this.key, summary: "", sections: [] };
     this.bannerEl = h("div");
     this.saveBtn = button("Save", () => this.save(), "primary");
     const picker = h(
       "div",
-      { class: "row", role: "tablist" },
-      RECORDS.map((r) =>
+      { class: "row" },
+      Object.entries(this.help).map(([key, r]) =>
         h(
           "button",
           {
-            class: r.key === this.key ? "btn small primary" : "btn small",
+            class: key === this.key ? "btn small primary" : "btn small",
             type: "button",
-            "aria-pressed": String(r.key === this.key),
+            "aria-pressed": String(key === this.key),
             onclick: () => {
-              if (r.key === this.key) return;
+              if (key === this.key) return;
               if (this.isDirty() && !window.confirm("Discard unsaved changes?")) return;
-              this.select(r.key);
+              this.select(key);
               this.render();
             },
           },
@@ -96,29 +109,21 @@ export class DefaultsView {
         ),
       ),
     );
+    this.folds.reset();
     let body;
     if (this.draft === null) {
-      body = h(
-        "div",
-        null,
-        h("p", { class: "muted" }, `defaults.${this.key} is not set. Paste a record as JSON to create it.`),
-        this.jsonBox(null, (v) => (this.draft = v)),
-      );
+      body = spec.blank
+        ? h(
+            "div",
+            null,
+            h("p", { class: "muted" }, "Not set yet."),
+            button("Start from built-in values", () => ((this.draft = clone(spec.blank)), this.render()), "primary"),
+          )
+        : h("div", null, h("p", { class: "muted" }, "Not set yet. Paste the record as JSON to create it."), this.jsonBox(null, (v) => (this.draft = v), "record"));
     } else if (this.jsonMode) {
       body = this.jsonBox(this.draft, (v) => (this.draft = v), "record");
-    } else if (this.key === "wled_roles") {
-      body = roleEditor({
-        roles: this.draft,
-        required: true,
-        effects: [],
-        palettes: [],
-        onInput: () => this.refresh(),
-        onStructure: () => this.render(),
-        idPrefix: "default-roles",
-        path: "defaults.wled_roles",
-      });
     } else {
-      body = this.form(this.draft, `defaults.${this.key}`, 0);
+      body = this.sections(spec);
     }
     replace(
       this.el,
@@ -126,8 +131,9 @@ export class DefaultsView {
       h(
         "div",
         { class: "card" },
-        h("div", { class: "row spread" }, h("h2", null, spec.title), checkbox(this.jsonMode, (v) => ((this.jsonMode = v), this.render()), "Edit as JSON")),
-        h("p", { class: "muted" }, spec.help),
+        h("div", { class: "row spread" }, h("h2", { class: "grow" }, spec.title), toggleSwitch(this.jsonMode, (v) => ((this.jsonMode = v), this.render()), "Edit as JSON")),
+        h("p", null, spec.summary),
+        this.draft !== null && !this.jsonMode ? h("div", { class: "row" }, this.folds.controls()) : null,
         this.bannerEl,
         body,
         h(
@@ -135,11 +141,38 @@ export class DefaultsView {
           { class: "row sticky-actions" },
           this.saveBtn,
           button("Revert", () => ((this.draft = clone(this.original)), (this.problems = new Map()), this.render())),
-          this.key === "wled_roles" ? null : button("Reset to built-in", () => this.reset(), "danger"),
+          this.key === "wled_roles" ? null : button("Reset to built-in", () => this.reset(spec.title), "danger"),
         ),
       ),
     );
     this.refresh();
+  }
+
+  sections(spec) {
+    const out = spec.sections.map((s) =>
+      this.folds.section({
+        id: `${this.key}:${s.title}`,
+        tag: "h3",
+        cls: s.advanced ? "advanced" : "",
+        byDefault: Boolean(s.advanced),
+        header: h("span", { class: "grow" }, s.title),
+        body: [s.help ? h("p", { class: "muted" }, s.help) : null, s.fields.map((f) => this.fieldRow(f))],
+      }),
+    );
+    const rest = uncovered(this.draft, spec.sections);
+    if (rest.length) {
+      out.push(
+        this.folds.section({
+          id: `${this.key}:other`,
+          tag: "h3",
+          cls: "advanced",
+          byDefault: true,
+          header: h("span", { class: "grow" }, "Other fields"),
+          body: rest.map((k) => this.fieldRow({ path: k, control: "json", label: k, help: "" })),
+        }),
+      );
+    }
+    return out;
   }
 
   refresh() {
@@ -154,100 +187,222 @@ export class DefaultsView {
     this.refresh();
   }
 
-  // A form for one object. Flat values get inputs, string lists a textarea,
-  // flat maps editable rows, anything deeper a JSON box.
+  // One labelled field: its control, help and dotted path for reference.
 
-  form(obj, path, depth) {
-    return h(
-      "div",
-      { class: depth ? "stack" : "" },
-      Object.entries(obj).map(([k, v]) => {
-        const at = `${path}.${k}`;
-        const help = FIELD_HELP[k];
-        const set = (next) => {
-          obj[k] = next;
-          this.changed();
-        };
-        if (typeof v === "boolean") return h("div", { class: "field" }, checkbox(v, set, k), help ? h("span", { class: "help" }, help) : null);
-        if (typeof v === "number") {
-          return field(
-            k,
-            h("input", {
-              type: "number",
-              step: "any",
-              value: v,
-              oninput: (ev) => {
-                const n = Number(ev.target.value);
-                if (ev.target.value === "" || Number.isNaN(n)) this.problems.set(at, `${at}: expected a number`);
-                else (this.problems.delete(at), set(n));
-                this.refresh();
-              },
-            }),
-            help,
-          );
-        }
-        if (typeof v === "string") return field(k, h("input", { type: "text", value: v, class: "grow", oninput: (ev) => set(ev.target.value) }), help);
-        if (isPrimitiveList(v)) {
-          return field(
-            k,
-            h("textarea", {
-              rows: Math.min(12, Math.max(3, v.length + 1)),
-              oninput: (ev) => set(ev.target.value.split("\n").map((s) => s.trim()).filter(Boolean)),
-              value: v.join("\n"),
-            }),
-            help || "One item per line.",
-          );
-        }
-        if (isFlatMap(v)) return this.mapEditor(k, v, at, help);
-        if (v && typeof v === "object" && !Array.isArray(v) && depth < 1) {
-          return h("fieldset", { class: "card" }, h("legend", null, k), help ? h("p", { class: "muted" }, help) : null, this.form(v, at, depth + 1));
-        }
-        return field(k, this.jsonBox(v, set, at), help);
-      }),
-    );
-  }
-
-  mapEditor(name, map, at, help) {
-    const rows = Object.entries(map);
-    const rebuild = (entries) => {
-      for (const key of Object.keys(map)) delete map[key];
-      for (const [k, v] of entries) map[k] = v;
+  fieldRow(f) {
+    const at = f.path ? `defaults.${this.key}.${f.path}` : `defaults.${this.key}`;
+    const value = getPath(this.draft, f.path);
+    const set = (next) => {
+      if (f.path === "") this.draft = next;
+      else setPath(this.draft, f.path, next);
       this.changed();
     };
+    const help = [f.help ? h("span", { class: "help" }, f.help) : null, h("span", { class: "field-path" }, at)];
+    if (f.control === "switch") return h("div", { class: "field" }, toggleSwitch(Boolean(value), set, f.label), help);
+    return h("div", { class: "field" }, h("span", { class: "field-label" }, f.label), this.control(f, value, set, at), help);
+  }
+
+  control(f, value, set, at) {
+    switch (f.control) {
+      case "roles":
+        return roleEditor({
+          roles: this.draft,
+          required: true,
+          effects: [],
+          palettes: [],
+          onInput: () => this.refresh(),
+          onStructure: () => this.render(),
+          idPrefix: "default-roles",
+          path: at,
+        });
+      case "number":
+        return h("span", { class: "row" }, this.numberInput(value, set, at, f), f.unit ? h("span", { class: "unit" }, f.unit) : null);
+      case "text":
+      case "entity":
+      case "template":
+        return h("input", {
+          type: "text",
+          class: "grow",
+          value: value ?? "",
+          "aria-label": f.label,
+          placeholder: f.control === "entity" ? "domain.object_id" : "",
+          oninput: (ev) => set(ev.target.value),
+        });
+      case "lines":
+        return h("textarea", {
+          rows: Math.min(12, Math.max(3, (value || []).length + 1)),
+          value: (value || []).join("\n"),
+          "aria-label": f.label,
+          oninput: (ev) => set(ev.target.value.split("\n").map((s) => s.trim()).filter(Boolean)),
+        });
+      case "map":
+        return this.mapEditor(value || (set({}), getPath(this.draft, f.path)), f, at);
+      case "bounds":
+        return this.boundsEditor(value || (set({}), getPath(this.draft, f.path)), at);
+      case "area_bounds":
+        return this.areaBoundsEditor(value || (set({}), getPath(this.draft, f.path)), f, at);
+      default:
+        return this.jsonBox(value ?? null, set, at);
+    }
+  }
+
+  numberInput(value, set, at, f = {}) {
+    return h("input", {
+      type: "number",
+      step: f.step ?? "any",
+      min: f.min,
+      max: f.max,
+      value: value ?? "",
+      "aria-label": f.label || at,
+      oninput: (ev) => {
+        const n = Number(ev.target.value);
+        if (ev.target.value === "" || Number.isNaN(n)) this.problems.set(at, `${at}: expected a number`);
+        else if ((f.min !== undefined && n < f.min) || (f.max !== undefined && n > f.max)) this.problems.set(at, `${at}: ${n} is outside ${f.min}-${f.max}`);
+        else (this.problems.delete(at), set(n));
+        this.refresh();
+      },
+    });
+  }
+
+  // Rebuild a map in place from entries, so key renames keep their order.
+
+  rebuild(map, entries) {
+    for (const key of Object.keys(map)) delete map[key];
+    for (const [k, v] of entries) map[k] = v;
+    this.changed();
+  }
+
+  mapEditor(map, f, at) {
+    const numeric = f.value === "number";
+    const rows = Object.entries(map);
     return h(
-      "fieldset",
-      { class: "card" },
-      h("legend", null, name),
-      help ? h("p", { class: "muted" }, help) : null,
-      rows.map(([k, v], i) =>
+      "div",
+      { class: "table-wrap" },
+      h(
+        "table",
+        null,
+        h("thead", null, h("tr", null, h("th", null, f.key_label || "Key"), h("th", null, f.value_label || "Value"), h("th", null, ""))),
         h(
-          "div",
-          { class: "row field" },
-          h("input", {
-            type: "text",
-            value: k,
-            "aria-label": `${name} key`,
-            oninput: (ev) => rebuild(Object.entries(map).map(([kk, vv], j) => (j === i ? [ev.target.value, vv] : [kk, vv]))),
-          }),
-          typeof v === "number"
-            ? h("input", { type: "number", step: "any", value: v, "aria-label": `${k} value`, oninput: (ev) => ((map[Object.keys(map)[i]] = Number(ev.target.value)), this.changed()) })
-            : h("input", { type: "text", class: "grow", value: v ?? "", "aria-label": `${k} value`, oninput: (ev) => ((map[Object.keys(map)[i]] = ev.target.value), this.changed()) }),
-          button("Remove", () => (rebuild(Object.entries(map).filter((_, j) => j !== i)), this.render()), "small"),
+          "tbody",
+          null,
+          rows.map(([k, v], i) =>
+            h(
+              "tr",
+              null,
+              h(
+                "td",
+                null,
+                h("input", {
+                  type: "text",
+                  value: k,
+                  "aria-label": `${f.key_label || "Key"} ${i + 1}`,
+                  oninput: (ev) => this.rebuild(map, Object.entries(map).map(([kk, vv], j) => (j === i ? [ev.target.value, vv] : [kk, vv]))),
+                }),
+              ),
+              h(
+                "td",
+                null,
+                numeric
+                  ? this.numberInput(v, (n) => ((map[Object.keys(map)[i]] = n), this.changed()), `${at}.${k}`, { min: f.min, max: f.max, step: 1, label: `${k} value` })
+                  : h("input", { type: "text", class: "grow", value: v ?? "", "aria-label": `${k} value`, oninput: (ev) => ((map[Object.keys(map)[i]] = ev.target.value), this.changed()) }),
+              ),
+              h("td", null, button("Remove", () => (this.rebuild(map, Object.entries(map).filter((_, j) => j !== i)), this.render()), "small")),
+            ),
+          ),
         ),
       ),
-      button("Add entry", () => {
+      button("Add row", () => {
         let n = 1;
-        while (`key_${n}` in map) n++;
-        map[`key_${n}`] = "";
+        while (`new_${n}` in map) n++;
+        map[`new_${n}`] = numeric ? 0 : "";
         this.changed();
         this.render();
       }, "small"),
-      h("span", { class: "help" }, `Path ${at}`),
+    );
+  }
+
+  // Scene to four limits, one table row per scene.
+
+  boundsEditor(map, at) {
+    return h(
+      "div",
+      { class: "table-wrap bounds" },
+      h(
+        "table",
+        null,
+        h("thead", null, h("tr", null, h("th", null, "Scene"), BOUND_COLUMNS.map(([, title]) => h("th", null, title)), h("th", null, ""))),
+        h(
+          "tbody",
+          null,
+          Object.entries(map).map(([scene, row], i) =>
+            h(
+              "tr",
+              null,
+              h(
+                "td",
+                null,
+                h("input", {
+                  type: "text",
+                  value: scene,
+                  "aria-label": `Scene ${i + 1}`,
+                  oninput: (ev) => this.rebuild(map, Object.entries(map).map(([k, v], j) => (j === i ? [ev.target.value, v] : [k, v]))),
+                }),
+              ),
+              BOUND_COLUMNS.map(([key, title]) =>
+                h("td", null, this.numberInput(row[key], (n) => ((row[key] = n), this.changed()), `${at}.${scene}.${key}`, { min: 0, max: 10000, step: 1, label: `${scene} ${title}` })),
+              ),
+              h("td", null, button("Remove", () => (this.rebuild(map, Object.entries(map).filter((_, j) => j !== i)), this.render()), "small")),
+            ),
+          ),
+        ),
+      ),
+      button("Add scene", () => {
+        let n = 1;
+        while (`Scene ${n}` in map) n++;
+        map[`Scene ${n}`] = { bri_min: 0, bri_max: 0, k_min: 0, k_max: 0 };
+        this.changed();
+        this.render();
+      }, "small"),
+    );
+  }
+
+  // Area to a bounds table.
+
+  areaBoundsEditor(map, f, at) {
+    return h(
+      "div",
+      { class: "stack" },
+      Object.entries(map).map(([area, rows], i) =>
+        h(
+          "div",
+          { class: "card" },
+          h(
+            "div",
+            { class: "row" },
+            h("span", { class: "field-label" }, "Area id"),
+            h("input", {
+              type: "text",
+              value: area,
+              "aria-label": `Area ${i + 1}`,
+              oninput: (ev) => this.rebuild(map, Object.entries(map).map(([k, v], j) => (j === i ? [ev.target.value, v] : [k, v]))),
+            }),
+            button("Remove area", () => (this.rebuild(map, Object.entries(map).filter((_, j) => j !== i)), this.render()), "small"),
+          ),
+          this.boundsEditor(rows, `${at}.${area}`),
+        ),
+      ),
+      button("Add area", () => {
+        let n = 1;
+        while (`area_${n}` in map) n++;
+        map[`area_${n}`] = {};
+        this.changed();
+        this.render();
+      }, "small"),
     );
   }
 
   jsonBox(value, set, at = "record") {
-    const area = h("textarea", {
+    return h("textarea", {
       rows: Math.min(24, Math.max(6, JSON.stringify(value, null, 2)?.split("\n").length ?? 6)),
       value: value === null ? "{}" : JSON.stringify(value, null, 2),
       "aria-label": `${at} as JSON`,
@@ -262,10 +417,10 @@ export class DefaultsView {
         }
       },
     });
-    return area;
   }
 
   async save() {
+    const title = this.help[this.key]?.title || this.key;
     try {
       const done = await this.ctx.api.setRecord("defaults", this.key, this.draft);
       this.ctx.invalidate();
@@ -273,7 +428,7 @@ export class DefaultsView {
       this.original = clone(done.record);
       this.draft = clone(done.record);
       this.serverError = null;
-      this.ctx.toast(`Saved defaults.${this.key}`);
+      this.ctx.toast(`Saved ${title}`);
       this.render();
     } catch (err) {
       const e = parseServerError(this.ctx.errorText(err));
@@ -282,8 +437,8 @@ export class DefaultsView {
     }
   }
 
-  async reset() {
-    if (!window.confirm(`Reset defaults.${this.key} to its built-in value? The stored record goes; export first to keep a copy.`)) return;
+  async reset(title) {
+    if (!window.confirm(`Reset ${title} to its built-in value? The stored record goes; export first to keep a copy.`)) return;
     try {
       await this.ctx.api.deleteRecord("defaults", this.key);
     } catch (err) {
@@ -294,7 +449,7 @@ export class DefaultsView {
     this.ctx.invalidate();
     this.data = await this.ctx.catalogue(true);
     this.select(this.key);
-    this.ctx.toast(`Reset defaults.${this.key}`);
+    this.ctx.toast(`Reset ${title}`);
     this.render();
   }
 }

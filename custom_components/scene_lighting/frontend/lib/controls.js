@@ -66,6 +66,35 @@ export function checkbox(checked, onChange, text, props = {}) {
   );
 }
 
+// An on/off switch: a native checkbox with the switch role, styled as a track and thumb.
+
+export function toggleSwitch(checked, onChange, text, props = {}) {
+  return h(
+    "label",
+    { class: "switch" },
+    h("input", { type: "checkbox", role: "switch", class: "toggle", checked: !!checked, ...props, onchange: (ev) => onChange(ev.target.checked) }),
+    text ? h("span", null, text) : null,
+  );
+}
+
+// A scene image in a box of fixed size. It loads lazily; a missing image
+// leaves the empty box, so the row never shifts.
+
+export function sceneThumb(url, big = false) {
+  const box = h("span", { class: big ? "thumb big" : "thumb", "aria-hidden": "true" });
+  if (!url) {
+    box.classList.add("missing");
+    return box;
+  }
+  const img = h("img", { src: url, alt: "", loading: "lazy", decoding: "async" });
+  img.addEventListener("error", () => {
+    img.remove();
+    box.classList.add("missing");
+  });
+  box.append(img);
+  return box;
+}
+
 export function textInput(value, onInput, props = {}) {
   return h("input", { type: "text", value: value ?? "", ...props, oninput: (ev) => onInput(ev.target.value) });
 }

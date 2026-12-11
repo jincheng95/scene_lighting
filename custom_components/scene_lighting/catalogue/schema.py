@@ -132,9 +132,25 @@ class Mood:
 # --- Scenes --------------------------------------------------------------------
 
 
+SOURCE_SCENE_PRESETS = "scene_presets"
+SOURCE_CUSTOM = "custom"
+
+# Where a scene comes from, with the title the panel shows. The painters ignore it.
+
+SCENE_SOURCES: tuple[tuple[str, str], ...] = (
+    (SOURCE_SCENE_PRESETS, "Hue · Scene Presets"),
+    (SOURCE_CUSTOM, "Custom"),
+)
+
+
 @dataclass(slots=True)
 class Scene:
-    """A scene preset: the SP preset id, levels and palette."""
+    """A scene preset: the SP preset id, levels, palette and where it comes from.
+
+    `source` is `scene_presets` for a scene from the Scene Presets (Hue)
+    library and `custom` for a scene defined in this house. Only `custom`
+    is stored; the default stays absent.
+    """
 
     sp_preset_id: str = ""
     bri: int = 0
@@ -143,8 +159,9 @@ class Scene:
     rgb: list[list[int]] = field(default_factory=list)
     dominant: list[int] = field(default_factory=list)
     effects: dict[str, str] = field(default_factory=dict)
+    source: str = SOURCE_SCENE_PRESETS
 
-    FIELDS = ("sp_preset_id", "bri", "warm", "lights", "rgb", "dominant", "effects")
+    FIELDS = ("sp_preset_id", "bri", "warm", "lights", "rgb", "dominant", "effects", "source")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> Scene:
@@ -172,6 +189,9 @@ class Scene:
             if not _ENTITY_ID.match(entity_id):
                 raise CatalogueError(f"{path}.effects", f"{entity_id!r} is not an entity id")
             _str(effect, f"{path}.effects.{entity_id}")
+        source = raw.get("source", SOURCE_SCENE_PRESETS)
+        if not isinstance(source, str) or source not in dict(SCENE_SOURCES):
+            raise CatalogueError(f"{path}.source", f"expected one of {', '.join(dict(SCENE_SOURCES))}, got {source!r}")
         return cls(
             sp_preset_id=_str(raw.get("sp_preset_id", ""), f"{path}.sp_preset_id", empty=True),
             bri=_int(raw.get("bri", 0), f"{path}.bri", 0, 255),
@@ -180,6 +200,7 @@ class Scene:
             rgb=[_channels(c, f"{path}.rgb[{i}]", 3) for i, c in enumerate(rgb)],
             dominant=dominant,
             effects=effects,
+            source=source,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -194,6 +215,8 @@ class Scene:
             out["dominant"] = list(self.dominant)
         if self.effects:
             out["effects"] = dict(self.effects)
+        if self.source != SOURCE_SCENE_PRESETS:
+            out["source"] = self.source
         return out
 
 
@@ -817,6 +840,34 @@ class AreaStateSettings:
 
 
 @dataclass(slots=True)
+class PanelSettings:
+    """How the admin panel shows scenes. No painter reads it.
+
+    - `scene_image_url` is an image URL with a `{scene}` placeholder that the
+      panel fills with the URL-encoded scene name. Empty shows no images.
+    - `scene_image_overrides` maps a scene name to a URL used instead.
+    """
+
+    scene_image_url: str = ""
+    scene_image_overrides: dict[str, str] = field(default_factory=dict)
+
+    FIELDS = ("scene_image_url", "scene_image_overrides")
+
+    @classmethod
+    def from_dict(cls, raw: Any, path: str) -> PanelSettings:
+        raw = _mapping(raw, path)
+        _no_extra(raw, cls.FIELDS, path)
+        url = _str(raw.get("scene_image_url", ""), f"{path}.scene_image_url", empty=True)
+        if url and "{scene}" not in url:
+            raise CatalogueError(f"{path}.scene_image_url", "needs a {scene} placeholder, or leave it empty")
+        overrides = _str_map(raw.get("scene_image_overrides", {}), f"{path}.scene_image_overrides")
+        return cls(scene_image_url=url, scene_image_overrides=overrides)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"scene_image_url": self.scene_image_url, "scene_image_overrides": dict(self.scene_image_overrides)}
+
+
+@dataclass(slots=True)
 class Defaults:
     """Catalogue-wide settings: default WLED roles, PAL sources, LUT constants and house facts.
 
@@ -831,8 +882,9 @@ class Defaults:
     pipeline: PipelineSettings | None = None
     sleep: SleepSettings | None = None
     area_state: AreaStateSettings | None = None
+    panel: PanelSettings | None = None
 
-    FIELDS = ("wled_roles", "adaptive", "lut", "areas", "pipeline", "sleep", "area_state")
+    FIELDS = ("wled_roles", "adaptive", "lut", "areas", "pipeline", "sleep", "area_state", "panel")
 
     @property
     def sleep_or_default(self) -> SleepSettings:
@@ -850,6 +902,7 @@ class Defaults:
             pipeline=None if raw.get("pipeline") is None else PipelineSettings.from_dict(raw["pipeline"], f"{path}.pipeline"),
             sleep=None if raw.get("sleep") is None else SleepSettings.from_dict(raw["sleep"], f"{path}.sleep"),
             area_state=None if raw.get("area_state") is None else AreaStateSettings.from_dict(raw["area_state"], f"{path}.area_state"),
+            panel=None if raw.get("panel") is None else PanelSettings.from_dict(raw["panel"], f"{path}.panel"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -865,6 +918,8 @@ class Defaults:
             out["sleep"] = self.sleep.to_dict()
         if self.area_state is not None:
             out["area_state"] = self.area_state.to_dict()
+        if self.panel is not None:
+            out["panel"] = self.panel.to_dict()
         return out
 
 
@@ -882,6 +937,7 @@ DEFAULT_RECORD_TYPES: dict[str, Any] = {
     "pipeline": PipelineSettings,
     "sleep": SleepSettings,
     "area_state": AreaStateSettings,
+    "panel": PanelSettings,
 }
 
 

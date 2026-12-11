@@ -169,8 +169,18 @@ export function xyToRgb({ x, y }) {
   return [r, g, b].map((v) => Math.round(255 * Math.max(0, Math.min(1, toGamma(v)))));
 }
 
+// The schema's default scene source. The catalogue stores only other sources.
+
+export const DEFAULT_SOURCE = "scene_presets";
+
+export function sceneSource(record) {
+  return record?.source || DEFAULT_SOURCE;
+}
+
+// A scene made in the panel is custom.
+
 export function blankScene() {
-  return { sp_preset_id: "", bri: 128, warm: 0, lights: [], rgb: [] };
+  return { sp_preset_id: "", bri: 128, warm: 0, lights: [], rgb: [], source: "custom" };
 }
 
 // The stored form of a scene, with optional fields left out when empty.
@@ -185,5 +195,20 @@ export function normaliseScene(record) {
   };
   if (record.dominant && record.dominant.length) out.dominant = [...record.dominant];
   if (record.effects && Object.keys(record.effects).length) out.effects = { ...record.effects };
+  if (sceneSource(record) !== DEFAULT_SOURCE) out.source = record.source;
   return out;
+}
+
+// The image URL of a scene from defaults.panel: an override, else the
+// template with the URL-encoded name, else none.
+
+export function sceneImageUrl(panel, name) {
+  const own = panel?.scene_image_overrides?.[name];
+  if (own) return own;
+  const template = panel?.scene_image_url || "";
+  return template.includes("{scene}") ? template.split("{scene}").join(encodeURIComponent(name)) : "";
+}
+
+export function hasSceneImages(panel) {
+  return Boolean(panel?.scene_image_url) || Object.keys(panel?.scene_image_overrides || {}).length > 0;
 }

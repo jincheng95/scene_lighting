@@ -1,12 +1,13 @@
 // Scene editor: one scene's preset (levels, warm paint, palette, dominant
 // colour, native effects) and its WLED role map for one mood.
 
-import { button, checkbox, colourInput, rangeInput, swatch, textInput } from "../lib/controls.js";
+import { button, checkbox, colourInput, rangeInput, sceneThumb, swatch, textInput } from "../lib/controls.js";
 import { clone, deepEqual } from "../lib/diff.js";
 import { errorBox, field, h, replace } from "../lib/dom.js";
 import {
   blankScene,
   errorsAt,
+  hasSceneImages,
   missingRoles,
   moodsOfScene,
   normaliseRole,
@@ -16,6 +17,8 @@ import {
   rgbToXy,
   roleKey,
   roleKeysForScene,
+  sceneImageUrl,
+  sceneSource,
   validateRoleKey,
   validateRoleSet,
   validateScene,
@@ -180,10 +183,23 @@ export class SceneEditorView {
       ? field("Scene name", textInput(this.name, (v) => ((this.name = v), onInput()), { "aria-label": "Scene name" }), this.slot("name"))
       : h("h2", { class: "row" }, this.name);
 
+    const panel = this.data.defaults?.panel;
+    const sourcePick = h(
+      "select",
+      { "aria-label": "Scene source", onchange: (ev) => ((d.source = ev.target.value), onInput()) },
+      (this.data.scene_sources || []).map((s) => h("option", { value: s.value, selected: sceneSource(d) === s.value }, s.title)),
+    );
     const header = h(
       "div",
       { class: "card" },
       h("div", { class: "row spread" }, title, this.dirtyChip),
+      h(
+        "div",
+        { class: "row" },
+        hasSceneImages(panel) && this.name ? sceneThumb(sceneImageUrl(panel, this.name), true) : null,
+        h("span", { class: "swatches" }, (d.rgb || []).map((c) => swatch(c, true))),
+      ),
+      field("Source", sourcePick, h("span", { class: "help" }, "Hue · Scene Presets for a scene from the Scene Presets library, Custom for one defined in this house.")),
       h(
         "div",
         { class: "row" },

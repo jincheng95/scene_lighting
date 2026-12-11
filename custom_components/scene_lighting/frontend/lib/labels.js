@@ -40,7 +40,10 @@ export function members(meta, labels) {
     const prefix = meta.label_pattern.replace("<n>", "");
     return labels.filter((l) => l.startsWith(prefix));
   }
-  if (meta.kind === "toggle") return labels.filter((l) => l === meta.label);
+  if (meta.kind === "toggle") {
+    const ids = meta.labels || [meta.label];
+    return labels.filter((l) => ids.includes(l));
+  }
   const ids = meta.choices.map((c) => c.value);
   return labels.filter((l) => ids.includes(l));
 }
@@ -80,10 +83,12 @@ export function classState(classes, labels) {
   return out;
 }
 
-// Labels after setting one class, as the backend's `relabel` does.
+// Labels after setting one class, as the backend's `relabel` does. A toggle
+// turned on that already carries one of its labels keeps them.
 
 export function relabel(meta, labels, value) {
   const own = members(meta, labels);
+  if (meta.kind === "toggle" && value === true && own.length) return { labels: [...labels], added: null, removed: [] };
   const added = labelFor(meta, value);
   const kept = labels.filter((l) => !own.includes(l));
   return { labels: added ? [...kept, added] : kept, added, removed: own.filter((l) => l !== added) };
@@ -131,13 +136,22 @@ export function groupLights(lights, areas, query = "", { onlyIssues = false } = 
   for (const area of [...areas, { area_id: null, name: "No area" }]) {
     const items = lights.filter((l) => (area.area_id === null ? !known.has(l.area_id) : l.area_id === area.area_id)).filter(match);
     const shown = onlyIssues ? items.filter(issue) : items;
-    if (shown.length) groups.push({ area_id: area.area_id, name: area.name, lights: shown });
+    if (shown.length) groups.push({ area_id: area.area_id, name: area.name, icon: area.icon || null, lights: shown });
   }
   return groups;
 }
 
 export function hasIssue(light) {
   return Object.values(light.profile?.classes || {}).some((s) => s.status === STATUS.INVALID || s.status === STATUS.CONFLICT);
+}
+
+// The toast text for a landed write.
+
+export function writeSummary(done) {
+  const parts = [];
+  if (done.added) parts.push(`wrote ${done.added}${done.created ? " (new label)" : ""}`);
+  if (done.removed?.length) parts.push(`removed ${done.removed.join(", ")}`);
+  return parts.length ? parts.join(", ") : "no change";
 }
 
 // The classes the editor shows for one light. A class the painters read on

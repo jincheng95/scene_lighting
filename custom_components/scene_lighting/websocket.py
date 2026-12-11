@@ -16,10 +16,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 
 from .catalogue import CatalogueChanged, CatalogueError, CatalogueStore
+from .catalogue.help import defaults_help
+from .catalogue.schema import SCENE_SOURCES
 from .catalogue.yaml_io import is_empty
 from .const import COMPUTED_MOODS, DOMAIN, SECTIONS
 from .decisions import decision_log
-from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, entity_labels, label_classes, label_state, profile_from_hass, relabel
+from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, entity_labels, label_classes, label_groups, label_state, profile_from_hass, relabel
 from .preview import preview
 
 PREFIX = f"{DOMAIN}/catalogue"
@@ -52,11 +54,17 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
 @websocket_api.require_admin
 @callback
 def ws_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Every record of one section, or of all sections, plus the moods the painters compute."""
+    """Every record of one section, or of all sections, plus the moods the painters compute.
+
+    The whole list also carries the defaults help and the scene sources, which the panel reads.
+    """
     if (store := _store(hass, connection, msg)) is None:
         return
     sections = [msg["section"]] if "section" in msg else list(SECTIONS)
-    connection.send_result(msg["id"], {**{s: store.catalogue.section_dict(s) for s in sections}, "computed_moods": list(COMPUTED_MOODS)})
+    result = {**{s: store.catalogue.section_dict(s) for s in sections}, "computed_moods": list(COMPUTED_MOODS)}
+    if "section" not in msg:
+        result |= {"defaults_help": defaults_help(), "scene_sources": [{"value": v, "title": t} for v, t in SCENE_SOURCES]}
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/get", probatio.Required("section"): _SECTION, probatio.Required("key"): str})
@@ -187,7 +195,7 @@ def ws_profiles(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
         ids = sorted(e.entity_id for e in er.async_get(hass).entities.values() if e.domain == "light" and e.labels)
     connection.send_result(
         msg["id"],
-        {"profiles": {e: _profile(hass, e) for e in ids}, "classes": label_classes(), "reasons": REASON_TEXT},
+        {"profiles": {e: _profile(hass, e) for e in ids}, "classes": label_classes(), "groups": label_groups(), "reasons": REASON_TEXT},
     )
 
 
@@ -203,6 +211,7 @@ def _light(hass: HomeAssistant, entry: er.RegistryEntry) -> dict[str, Any]:
     return {
         "entity_id": entry.entity_id,
         "name": state.name if state else (entry.name or entry.original_name or entry.entity_id),
+        "icon": entry.icon or (state.attributes.get("icon") if state else None) or entry.original_icon,
         "area_id": _area_of(hass, entry),
         "platform": entry.platform,
         "wled": entry.platform == WLED_PLATFORM,
@@ -224,9 +233,10 @@ def ws_lights(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
     connection.send_result(
         msg["id"],
         {
-            "areas": [{"area_id": a.id, "name": a.name} for a in areas],
+            "areas": [{"area_id": a.id, "name": a.name, "icon": a.icon} for a in areas],
             "lights": sorted((_light(hass, e) for e in entries), key=lambda x: (x["name"].casefold(), x["entity_id"])),
             "classes": label_classes(),
+            "groups": label_groups(),
             "reasons": REASON_TEXT,
         },
     )
@@ -257,8 +267,9 @@ def _ensure_label(hass: HomeAssistant, label_id: str) -> bool:
 def ws_labels_set(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """Set or clear one label class on one light.
 
-    Every label of the class is replaced, which repairs a duplicate. Labels of
-    other classes stay. A missing label is created; none is deleted.
+    Every label of the class is replaced, which repairs a duplicate. A toggle
+    turned on that already carries one of its labels stays as it is. Labels
+    of other classes stay. A missing label is created; none is deleted.
     """
     registry = er.async_get(hass)
     entry = registry.async_get(msg["entity_id"])

@@ -355,8 +355,10 @@ class StateLayer:
         return [name] if name in self.refs.zone_of else list(self.catalogue.areas[name].ha_areas)
 
     def mirror_view(self) -> dict[str, Any]:
-        """Slots whose value differs from their legacy helper, for diagnostics."""
-        out = {}
+        """Mirrored slots whose value differs from their legacy helper, for diagnostics."""
+        out: dict[str, Any] = {}
+        if self.backend != BACKEND_MIRROR:
+            return out
         for slot, entity_id in self.refs.twin.items():
             shown = states(self.hass, entity_id)
             if shown not in MISSING and shown != self.get(slot) and not (slot.kind == SCENE and shown == self.blank):

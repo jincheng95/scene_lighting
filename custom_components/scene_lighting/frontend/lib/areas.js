@@ -65,7 +65,8 @@ export function stateLabel(zone) {
 
 export function lightText(zone, threshold) {
   if (zone.lux === null || zone.lux === undefined) return "No light sensor, so it counts as dark";
-  return `${zone.lux} lx against ${threshold} lx, so ${zone.dark ? "dark" : "lit"}`;
+  const lux = Number(zone.lux);
+  return `${Number.isFinite(lux) ? Math.round(lux) : zone.lux} lx against ${threshold} lx, so ${zone.dark ? "dark" : "lit"}`;
 }
 
 // The bound a zone shows: 0 means the house-wide bound applies.

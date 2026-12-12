@@ -34,12 +34,15 @@ from .painters.area import tracker_parts
 from .preview import preview
 from .state import layer_of
 from .state.jobs import remembered
-from .state.slots import BOUND, BOUND_KEYS, KEEPS, LUX_THRESHOLD, NUMBER_RANGES, Slot
+from .state.slots import BOUND, BOUND_KEYS, KEEPS, LUX_THRESHOLD, NUMBER_RANGES, SEASON, Slot
 from .state_services import inputs
 from .steps import Run
 
 PREFIX = f"{DOMAIN}/catalogue"
 WLED_PLATFORM = "wled"
+AREA_PLATFORM = "magic_areas"
+PRESENCE_CLASSES = ("occupancy", "presence")
+LUX_CLASS = "illuminance"
 
 ERR_NOT_LOADED = "not_loaded"
 ERR_NOT_FOUND = "not_found"
@@ -80,6 +83,8 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_areas_state,
         ws_areas_set,
         ws_areas_pick,
+        ws_areas_season,
+        ws_areas_suggest,
     ):
         websocket_api.async_register_command(hass, handler)
 
@@ -270,8 +275,38 @@ def ws_areas_state(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
     entities = {slot.key: entity_id for slot, entity_id in layer.entity_of.items()}
     connection.send_result(
         msg["id"],
-        {"backend": layer.backend, "areas": areas, "entities": entities, "mirror_diff": layer.mirror_view(), "keep_expiry_minutes": layer.settings.keep_expiry_minutes},
+        {
+            "backend": layer.backend,
+            "areas": areas,
+            "entities": entities,
+            "slots": [_slot_row(layer, slot) for slot in layer.refs.slots],
+            "mirror_diff": layer.mirror_view(),
+            "keep_expiry_minutes": layer.settings.keep_expiry_minutes,
+        },
     )
+
+
+def _slot_row(layer: Any, slot: Slot) -> dict[str, Any]:
+    """One slot as the panel lists it: its value, who last wrote it, and the ids that name it."""
+    ref = layer.id_for(slot)
+    if layer.managed:
+        meta = layer.meta.get(slot.key, {})
+        value, changed, source = layer.get(slot), meta.get("changed"), meta.get("source")
+    else:
+        stamp = layer.changed_at(ref) if ref else None
+        value, changed, source = (layer.read(ref) if ref else None), (stamp.isoformat() if stamp else None), None
+    return {
+        "key": slot.key,
+        "kind": slot.kind,
+        "area": slot.area,
+        "zone": slot.zone,
+        "name": slot.name,
+        "value": value,
+        "changed": changed,
+        "source": source or None,
+        "entity_id": layer.entity_of.get(slot),
+        "legacy": layer.refs.twin.get(slot),
+    }
 
 
 @websocket_api.websocket_command(
@@ -348,6 +383,60 @@ async def ws_areas_pick(hass: HomeAssistant, connection: websocket_api.ActiveCon
     data = {"area_name": area.ha_areas[0], "mood": msg["mood"], "scene": msg["scene"]}
     await calls.async_call(hass, DOMAIN, "set_area_mood_scene", data, parent=connection.context(msg))
     connection.send_result(msg["id"], {"mood": msg["mood"], "scene": msg["scene"]})
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/areas/season", probatio.Required("mood"): str, probatio.Required("on"): bool})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_areas_season(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Offer or withdraw a seasonal mood by hand."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    layer = layer_of(hass)
+    slot = Slot(SEASON, name=msg["mood"])
+    if slot not in layer.refs.slots:
+        connection.send_error(msg["id"], ERR_INVALID, "Not a seasonal mood")
+        return
+    ref = layer.id_for(slot)
+    if not ref:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, f"{slot.key} has no helper under the helpers backend")
+        return
+    await layer.write(Run(hass, connection.context(msg), store.catalogue), ref, "on" if msg["on"] else "off", source="panel", domain="input_boolean")
+    connection.send_result(msg["id"], {"key": slot.key, "value": layer.read(ref)})
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/areas/suggest", probatio.Required("ha_areas"): [str]})
+@websocket_api.require_admin
+@callback
+def ws_areas_suggest(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Presence and illuminance sensors found in each HA area, Magic Areas entities first."""
+    wanted = set(msg["ha_areas"])
+    found: dict[str, dict[str, list[tuple[bool, str]]]] = {zone: {"presence": [], "lux": []} for zone in msg["ha_areas"]}
+    for entry in er.async_get(hass).entities.values():
+        zone = _area_of(hass, entry)
+        if zone not in wanted or entry.disabled_by is not None:
+            continue
+        state = hass.states.get(entry.entity_id)
+        device_class = entry.device_class or entry.original_device_class or (state.attributes.get("device_class") if state else None)
+        rank = (entry.platform != AREA_PLATFORM, entry.entity_id)
+        if entry.domain == "binary_sensor" and device_class in PRESENCE_CLASSES:
+            found[zone]["presence"].append(rank)
+        elif entry.domain == "sensor" and device_class == LUX_CLASS:
+            found[zone]["lux"].append(rank)
+    areas = ar.async_get(hass)
+    connection.send_result(
+        msg["id"],
+        {
+            "zones": {
+                zone: {
+                    "name": area.name if (area := areas.async_get_area(zone)) else zone,
+                    "known": area is not None,
+                    **{kind: [entity_id for _, entity_id in sorted(rows)] for kind, rows in lists.items()},
+                }
+                for zone, lists in found.items()
+            }
+        },
+    )
 
 
 @websocket_api.websocket_command(

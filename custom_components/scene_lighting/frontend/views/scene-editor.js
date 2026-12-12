@@ -1,5 +1,6 @@
 // Scene editor: one scene's preset (levels, warm paint, palette, dominant
 // colour, native effects), its image and its WLED role map for one mood.
+// It opens in the panel's dialog from the Scenes tab.
 
 import { button, checkbox, colourInput, rangeInput, sceneThumb, swatch, textInput } from "../lib/controls.js";
 import { clone, deepEqual } from "../lib/diff.js";
@@ -63,7 +64,7 @@ export class SceneEditorView {
     if (this.name === null) {
       replace(
         this.el,
-        h("div", { class: "card" }, h("p", null, "Pick a scene in the Scenes tab, or start a new one."), button("New scene", () => (this.startNew("", ""), this.render()), "primary")),
+        h("div", { class: "card" }, h("p", null, "That scene is gone."), button("New scene", () => (this.startNew("", ""), this.render()), "primary")),
       );
       return;
     }

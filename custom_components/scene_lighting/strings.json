@@ -626,6 +626,12 @@
           "off": "Off",
           "glow": "Glow"
         }
+      },
+      "active_scene": {
+        "name": "Active scene"
+      },
+      "zone_active_scene": {
+        "name": "{zone} active scene"
       }
     },
     "select": {
@@ -648,6 +654,9 @@
       },
       "zone_light_keep_off": {
         "name": "{zone} light keep off"
+      },
+      "season": {
+        "name": "{mood} season"
       }
     },
     "number": {

@@ -21,10 +21,11 @@ from .slots import Slot
 
 
 def shape(store: CatalogueStore) -> tuple[Any, ...]:
-    """What the published entities depend on: the backend, the area keys and their zones. A change reloads the entry."""
+    """What the published entities depend on: the backend, the area keys with their zones, and the seasonal moods. A change reloads the entry."""
     catalogue = store.catalogue
     backend = catalogue.defaults.state_or_default.backend if catalogue.areas else None
-    return (backend, tuple((key, tuple(area.ha_areas)) for key, area in catalogue.areas.items()))
+    seasonal = tuple(mood for mood, record in catalogue.moods.items() if record.seasonal)
+    return (backend, tuple((key, tuple(area.ha_areas)) for key, area in catalogue.areas.items()), seasonal)
 
 
 def device_identifier(entry: ConfigEntry, key: str) -> tuple[str, str]:
@@ -44,7 +45,7 @@ def rename_devices(hass: HomeAssistant, entry: ConfigEntry, store: CatalogueStor
 async def async_setup_state(hass: HomeAssistant, entry: ConfigEntry, store: CatalogueStore) -> StateLayer:
     """Load the layer, start the jobs the backend owns and follow catalogue edits.
 
-    An edit that changes the backend, the area keys or their zones reloads
+    An edit that changes the backend, the area keys, their zones or the seasonal moods reloads
     the entry, so entities appear and disappear without a restart. The reload
     lets running paints finish first. Any other edit, an area's name
     included, rebuilds the layer's refs and renames devices in place.

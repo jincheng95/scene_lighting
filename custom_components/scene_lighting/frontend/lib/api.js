@@ -77,6 +77,18 @@ export class Api {
     return this.ws("areas/pick", { area, mood, scene });
   }
 
+  // Offer or withdraw a seasonal mood by hand.
+
+  setSeason(mood, on) {
+    return this.ws("areas/season", { mood, on });
+  }
+
+  // Presence and illuminance sensors found in each HA area.
+
+  suggestSensors(haAreas) {
+    return this.ws("areas/suggest", { ha_areas: haAreas });
+  }
+
   renameScene(key, newKey) {
     return this.ws("catalogue/rename", { key, new_key: newKey });
   }

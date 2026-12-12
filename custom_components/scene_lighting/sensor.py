@@ -1,4 +1,4 @@
-"""Lighting state sensors: on, off or glow per zone, with the mood and scene."""
+"""Lighting sensors per zone: the state (on, off or glow) and the scene the lights show."""
 
 from __future__ import annotations
 
@@ -37,11 +37,31 @@ class LightingStateSensor(AreaEntity, SensorEntity):
         return str(last.attributes.get("tracker", "unknown"))
 
 
+class ActiveSceneSensor(AreaEntity, SensorEntity):
+    """The scene a zone's tracker names, so a state condition can match it."""
+
+    owns_slot = False
+
+    @property
+    def native_value(self) -> str | None:
+        parts = tracker_parts(self.slot_value)
+        return parts[1] if parts else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        parts = tracker_parts(self.slot_value)
+        return {"mood": parts[0] if parts else None, "state": self.slot_value.split("/", 1)[0] if parts else None}
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddConfigEntryEntitiesCallback) -> None:
     add(
         setup_platform(
             hass,
             entry,
-            lambda layer, key, area: [LightingStateSensor(hass, entry, layer, Slot(TRACKER, key, zone), "active_lighting") for zone in area.ha_areas],
+            lambda layer, key, area: [
+                cls(hass, entry, layer, Slot(TRACKER, key, zone), kind)
+                for zone in area.ha_areas
+                for cls, kind in ((LightingStateSensor, "active_lighting"), (ActiveSceneSensor, "active_scene"))
+            ],
         )
     )

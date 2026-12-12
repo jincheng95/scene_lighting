@@ -11,7 +11,7 @@ the layer mirrors what they write.
 - A mood picked without a scene takes the mood's first scene after
   `scene_pick_timeout` seconds.
 - A seasonal mood is offered inside its window. The check runs at start and
-  daily at 00:01.
+  daily at 00:01. A season set by hand holds until its window next turns.
 - The last non-Sleep mood and scene of each area is kept as its pre-sleep pick.
 """
 
@@ -50,6 +50,7 @@ class Jobs:
         self.layer = layer
         self._timers: dict[str, CALLBACK_TYPE] = {}
         self._unsubs: list[CALLBACK_TYPE] = []
+        self._in_season: dict[str, bool] = {}
 
     @callback
     def start(self) -> None:
@@ -176,8 +177,14 @@ class Jobs:
     def seasons(self, today: date | None = None) -> None:
         today = today or dt_util.now().date()
         for mood, record in self.layer.catalogue.moods.items():
-            if record.seasonal:
-                self.layer.set(Slot(SEASON, name=mood), ON if in_window(record.window, today) else OFF, source="season")
+            if not record.seasonal:
+                continue
+            slot = Slot(SEASON, name=mood)
+            inside = in_window(record.window, today)
+            by_hand = self.layer.meta.get(slot.key, {}).get("source") not in (None, "season")
+            if not (by_hand and self._in_season.get(mood) == inside):
+                self.layer.set(slot, ON if inside else OFF, source="season")
+            self._in_season[mood] = inside
 
     def _remember(self, area: str) -> None:
         layer = self.layer

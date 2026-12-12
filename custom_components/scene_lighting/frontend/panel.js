@@ -6,9 +6,12 @@
 import { Api, errorText } from "./lib/api.js";
 import { h, replace } from "./lib/dom.js";
 import { STYLES } from "./lib/styles.js";
+import { svgPath } from "./lib/icons.js";
+import { AreaDialog } from "./views/area-dialog.js";
 import { AreasView } from "./views/areas.js";
 import { DecisionsView } from "./views/decisions.js";
 import { DefaultsView } from "./views/defaults.js";
+import { GroupView } from "./views/group.js";
 import { LightsView } from "./views/lights.js";
 import { PreviewView } from "./views/preview.js";
 import { SceneEditorView } from "./views/scene-editor.js";
@@ -18,16 +21,49 @@ import { TransferView } from "./views/transfer.js";
 // mdi:menu
 const MENU_PATH = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
 
+// mdi:close
+const CLOSE_PATH = "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z";
+
+// A tab is one view, or a group of parts behind segments.
+
 const TABS = [
   { id: "scenes", title: "Scenes", View: ScenesView },
-  { id: "editor", title: "Scene editor", View: SceneEditorView },
-  { id: "lights", title: "Lights", View: LightsView },
-  { id: "preview", title: "Preview", View: PreviewView },
   { id: "areas", title: "Areas", View: AreasView },
-  { id: "defaults", title: "Defaults", View: DefaultsView },
-  { id: "decisions", title: "Decisions", View: DecisionsView },
-  { id: "transfer", title: "Import / export", View: TransferView },
+  { id: "lights", title: "Lights", View: LightsView },
+  {
+    id: "inspect",
+    title: "Inspect",
+    parts: [
+      { id: "preview", title: "Preview", View: PreviewView },
+      { id: "decisions", title: "Decisions", View: DecisionsView },
+    ],
+  },
+  {
+    id: "settings",
+    title: "Settings",
+    parts: [
+      { id: "defaults", title: "Defaults", View: DefaultsView },
+      { id: "transfer", title: "Import / export", View: TransferView },
+    ],
+  },
 ];
+
+// Views that open in the dialog, by the id `ctx.open` takes.
+
+const DIALOGS = {
+  editor: { title: "Scene", View: SceneEditorView },
+  area: { title: "Lighting area", View: AreaDialog },
+};
+
+// The tab an id names, and the part inside it when the id is a part's.
+
+export function resolveTab(id) {
+  for (const tab of TABS) {
+    if (tab.id === id) return [tab.id, {}];
+    if (tab.parts?.some((p) => p.id === id)) return [tab.id, { part: id }];
+  }
+  return [null, {}];
+}
 
 class SceneLightingPanel extends HTMLElement {
   constructor() {
@@ -35,6 +71,9 @@ class SceneLightingPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this.api = new Api(() => this._hass);
     this._views = {};
+    this._dialogViews = {};
+    this._dialogView = null;
+    this._startParams = {};
     this._tab = "scenes";
     this._catalogue = null;
     this._lights = null;
@@ -50,7 +89,7 @@ class SceneLightingPanel extends HTMLElement {
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
-    if (first && this._built) this._open(this._tab, {});
+    if (first && this._built) this._open(this._tab, this._startParams);
   }
 
   get hass() {
@@ -65,7 +104,8 @@ class SceneLightingPanel extends HTMLElement {
 
   set route(route) {
     const id = String(route?.path || "").replace(/^\//, "").split("/")[0];
-    if (TABS.some((t) => t.id === id)) this._tab = id;
+    const [tab, params] = resolveTab(id);
+    if (tab) [this._tab, this._startParams] = [tab, params];
   }
 
   set panel(panel) {
@@ -76,7 +116,7 @@ class SceneLightingPanel extends HTMLElement {
     window.addEventListener("beforeunload", this._onBeforeUnload);
     if (this._built) return;
     this._build();
-    if (this._hass) this._open(this._tab, {});
+    if (this._hass) this._open(this._tab, this._startParams);
   }
 
   disconnectedCallback() {
@@ -90,6 +130,7 @@ class SceneLightingPanel extends HTMLElement {
       api: this.api,
       hass: () => this._hass,
       open: (tab, params) => this._open(tab, params || {}),
+      close: () => this._closeDialog(),
       toast: (text) => this._toast(text),
       catalogue: (force) => this._loadCatalogue(force),
       lights: (force) => this._loadLights(force),
@@ -122,7 +163,7 @@ class SceneLightingPanel extends HTMLElement {
     const menu = h(
       "button",
       { class: "icon-button menu-button", type: "button", "aria-label": "Sidebar", onclick: () => this._toggleMenu() },
-      svgIcon(MENU_PATH),
+      svgPath(MENU_PATH),
     );
     this._tabsEl = h(
       "nav",
@@ -147,12 +188,39 @@ class SceneLightingPanel extends HTMLElement {
     );
     this._content = h("main", { class: "content", id: "tabpanel", role: "tabpanel", "aria-labelledby": `tab-${this._tab}`, tabindex: "0" });
     this._toastEl = h("div", { class: "toast", role: "status", hidden: true });
+    this._dialogTitle = h("h2", { class: "dialog-title", id: "dialog-title" });
+    this._dialogBody = h("div", { class: "dialog-body" });
+    this._dialog = h(
+      "dialog",
+      {
+        class: "dialog",
+        "aria-labelledby": "dialog-title",
+        oncancel: (ev) => (ev.preventDefault(), this._closeDialog()),
+
+        // A click that starts and ends on the backdrop closes; a drag out of a field does not.
+
+        onmousedown: (ev) => (this._downOnBackdrop = ev.target === this._dialog),
+        onclick: (ev) => ev.target === this._dialog && this._downOnBackdrop && this._closeDialog(),
+      },
+      h(
+        "div",
+        { class: "dialog-frame" },
+        h(
+          "header",
+          { class: "dialog-head" },
+          this._dialogTitle,
+          h("button", { class: "icon-button", type: "button", "aria-label": "Close", onclick: () => this._closeDialog() }, svgPath(CLOSE_PATH)),
+        ),
+        this._dialogBody,
+      ),
+    );
     replace(
       this.shadowRoot,
       h("style", null, STYLES),
       h("header", { class: "toolbar" }, menu, h("div", { class: "title" }, "Scene Lighting")),
       this._tabsEl,
       this._content,
+      this._dialog,
       this._toastEl,
     );
   }
@@ -175,10 +243,44 @@ class SceneLightingPanel extends HTMLElement {
   }
 
   _anyDirty() {
-    return Object.values(this._views).some((v) => v.isDirty?.());
+    return Object.values(this._views).some((v) => v.isDirty?.()) || Boolean(this._dialogView?.isDirty?.());
   }
 
-  _open(tab, params) {
+  // A view in the modal dialog. Closing it redraws the tab underneath.
+
+  _openDialog(id, params) {
+    if (!this._closeDialog(true)) return;
+    const spec = DIALOGS[id];
+    if (!this._dialogViews[id]) this._dialogViews[id] = new spec.View(this.ctx);
+    const view = this._dialogViews[id];
+    this._dialogView = view;
+    this._dialogTitle.textContent = spec.title;
+    replace(this._dialogBody, view.el);
+    this._dialog.showModal();
+    view.show(params).catch?.((err) => this._toast(errorText(err)));
+  }
+
+  // False when the user keeps unsaved changes. `quiet` skips the redraw underneath.
+
+  _closeDialog(quiet = false) {
+    const view = this._dialogView;
+    if (!view) return true;
+    if (view.isDirty?.()) {
+      if (!window.confirm("Discard unsaved changes?")) return false;
+    }
+    view.discard?.();
+    this._dialogView = null;
+    this._dialog.close();
+    replace(this._dialogBody);
+    if (!quiet) this._views[this._tab]?.show({}).catch?.((err) => this._toast(errorText(err)));
+    return true;
+  }
+
+  _open(id, params) {
+    if (id in DIALOGS) return this._openDialog(id, params);
+    const [tab, extra] = resolveTab(id);
+    if (!tab || !this._closeDialog(true)) return;
+    params = { ...params, ...extra };
     const current = this._views[this._tab];
     const leaving = tab !== this._tab || (params && Object.keys(params).length > 0);
     if (current && leaving && current.isDirty?.()) {
@@ -192,7 +294,7 @@ class SceneLightingPanel extends HTMLElement {
     }
     this._content.setAttribute("aria-labelledby", `tab-${tab}`);
     const spec = TABS.find((t) => t.id === tab);
-    if (!this._views[tab]) this._views[tab] = new spec.View(this.ctx);
+    if (!this._views[tab]) this._views[tab] = spec.parts ? new GroupView(this.ctx, spec.parts) : new spec.View(this.ctx);
     const view = this._views[tab];
     replace(this._content, view.el);
     view.show(params).catch?.((err) => this._toast(errorText(err)));
@@ -204,17 +306,6 @@ class SceneLightingPanel extends HTMLElement {
     clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => (this._toastEl.hidden = true), 4000);
   }
-}
-
-function svgIcon(path) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  const p = document.createElementNS(ns, "path");
-  p.setAttribute("d", path);
-  svg.append(p);
-  return svg;
 }
 
 if (!customElements.get("scene-lighting-panel")) customElements.define("scene-lighting-panel", SceneLightingPanel);

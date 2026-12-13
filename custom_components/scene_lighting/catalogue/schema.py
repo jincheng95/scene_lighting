@@ -960,7 +960,7 @@ class StateSettings:
     - A mood picked without a scene waits `scene_pick_timeout` seconds for a
       scene, then takes the mood's first scene.
     - `adopt_bare_turn_on`: a dark light switched on with no level or colour
-      comes up as its area's scene expects, and the Sleep listener stands down.
+      comes up as its area's scene expects.
     """
 
     backend: str = BACKEND_HELPERS

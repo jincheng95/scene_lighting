@@ -368,7 +368,7 @@ class AreaPaint:
                 if e not in candidates:
                     candidates.append(e)
             predim_sync = expanded_ids(hass, candidates, "on")
-            predim_async = expanded_ids(hass, [x for x in keep_all if x in p.matter], "on")
+            predim_async = expanded_ids(hass, [x for x in keep_all if x in p.matter and not (adopted and x in matter_off)], "on")
         note_read(off=rest_off, matter_off=matter_off, predim=predim_sync, predim_matter=predim_async)
         if predim_sync:
             await self.run.step("paint_adaptive_lighting", self.paint_data(predim_sync, 0), coe=True)

@@ -16,8 +16,8 @@ The listener leaves a turn-on alone when
   because HA must not write back a change the device made (rule 11);
 - the light already reports the Sleep level, within 3 on the 0-255 scale.
 
-The listener stands down while `defaults.state.adopt_bare_turn_on` is on,
-because `bare_turn_on` then rewrites the call before it reaches the light.
+A light `bare_turn_on` brought up carries the integration's context, so the
+listener leaves it alone and still catches a light switched on at the device.
 
 A WLED light whose device loaded a preset within the fade waits for the fade
 to end before the write. A painter that starts for the area during the wait
@@ -161,8 +161,6 @@ def async_setup_sleep_baseline(hass: HomeAssistant, loaded: Callable[[HomeAssist
         sleep = catalogue.defaults.sleep_or_default
         light = event.data["entity_id"]
         if not sleep.enforce_baseline_on_turn_on or light not in sleep.lights:
-            return
-        if catalogue.defaults.state_or_default.adopt_bare_turn_on:
             return
         if not listening(sleep.startup_grace):
             return

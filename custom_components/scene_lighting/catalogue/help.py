@@ -431,7 +431,7 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                         "adopt_bare_turn_on",
                         "switch",
                         "Scene on a plain turn-on",
-                        "A dark light switched on with no level or colour comes up as its area's mood and scene expect. The Sleep level listener stands down while this is on.",
+                        "A dark light switched on with no level or colour comes up as its area's mood and scene expect. The Sleep level listener stands down while this is on. Lights turned off under Sleep go dark without first showing the Sleep level.",
                     ),
                 ],
             ),

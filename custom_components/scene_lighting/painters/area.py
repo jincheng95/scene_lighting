@@ -357,8 +357,14 @@ class AreaPaint:
         predim_sync: list[str] = []
         predim_async: list[str] = []
         if self.sleeping:
+
+            # A light going dark needs no Sleep level while a bare turn-on brings it up in the scene.
+
+            adopted = self.run.catalogue.defaults.state_or_default.adopt_bare_turn_on
+            going_dark = [] if adopted else [x for x in rest_off if x not in p.masters]
+            staying = [x for x in keep_all if x not in p.matter and not (adopted and x in rest_off)]
             candidates: list[str] = []
-            for e in [x for x in rest_off if x not in p.masters] + [x for x in keep_all if x not in p.matter]:
+            for e in going_dark + staying:
                 if e not in candidates:
                     candidates.append(e)
             predim_sync = expanded_ids(hass, candidates, "on")

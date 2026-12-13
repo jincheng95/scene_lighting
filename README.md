@@ -63,4 +63,5 @@ Every service is listed with its fields under **Developer tools → Actions**, d
 - The integration's own calls and calls during a running paint pass unchanged.
 - A call that names several lights is split: taken lights get their own calls, the rest go on in one call.
 - The Sleep baseline listener stands down while the switch is on.
+- An off paint under Sleep sets the Sleep level only on lit lights that stay on. Without the switch it also sets it on lit lights about to go dark, so that a later plain turn-on comes up dim; that shows as a warm flash before the lights go off.
 - Home Assistant has no public hook for this. The integration replaces the registered `light.turn_on` handler and restores it on unload. An error inside the wrapper sends the call on unchanged.

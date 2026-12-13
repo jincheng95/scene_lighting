@@ -14,6 +14,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
+from .bare_turn_on import async_setup_bare_turn_on
 from .catalogue import CatalogueError, CatalogueStore
 from .const import DOMAIN, PLATFORMS
 from .image_http import async_setup_image_views
@@ -67,6 +68,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SceneLightingConfigEntry
     entry.runtime_data = store
     layer = await async_setup_state(hass, entry, store)
     entry.async_on_unload(async_setup_sleep_baseline(hass, loaded_store))
+    entry.async_on_unload(async_setup_bare_turn_on(hass, loaded_store))
     if layer.managed:
         layer.forwarded = True
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

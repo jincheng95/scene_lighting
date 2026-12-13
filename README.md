@@ -45,3 +45,22 @@ A value outside its range is ignored. Two labels of one class on a light switch 
 ## Services
 
 Every service is listed with its fields under **Developer tools → Actions**, domain `scene_lighting`.
+
+## Bare turn-on
+
+`defaults.state.adopt_bare_turn_on` (off by default) makes a plain `light.turn_on` follow the area's mood and scene.
+
+| Case | What the light gets |
+|---|---|
+| Adaptive mood | The scene's level and colour temperature, with the light's labels and LUT |
+| Adaptive, Sleep | The Sleep baseline |
+| Colour scene, colour light | The scene preset applied to that light at the scene's level |
+| Colour scene, brightness-only light | The scene's warm level; a light the scene leaves dark keeps the plain turn-on |
+| WLED master, WLED segment in a colour scene, group, `light_no_auto` light | The plain turn-on |
+
+- Only a light that reads `off` in a zone of a lighting area is taken.
+- A call with a level, colour or effect passes unchanged. A `transition` rides along.
+- The integration's own calls and calls during a running paint pass unchanged.
+- A call that names several lights is split: taken lights get their own calls, the rest go on in one call.
+- The Sleep baseline listener stands down while the switch is on.
+- Home Assistant has no public hook for this. The integration replaces the registered `light.turn_on` handler and restores it on unload. An error inside the wrapper sends the call on unchanged.

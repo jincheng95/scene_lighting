@@ -16,6 +16,9 @@ The listener leaves a turn-on alone when
   because HA must not write back a change the device made (rule 11);
 - the light already reports the Sleep level, within 3 on the 0-255 scale.
 
+The listener stands down while `defaults.state.adopt_bare_turn_on` is on,
+because `bare_turn_on` then rewrites the call before it reaches the light.
+
 A WLED light whose device loaded a preset within the fade waits for the fade
 to end before the write. A painter that starts for the area during the wait
 takes over, and the re-issue drops.
@@ -78,9 +81,14 @@ def sleeping(hass: HomeAssistant, catalogue: Catalogue, area: str) -> bool:
 
 def baseline_plan(hass: HomeAssistant, catalogue: Catalogue, area: str, light: str) -> list[Any]:
     """The PAL calls a Sleep paint of this one light would send, at transition 0."""
+    return adaptive_plan(hass, catalogue, area, SCENE_SLEEP, light, apply_floor=False)
+
+
+def adaptive_plan(hass: HomeAssistant, catalogue: Catalogue, area: str, scene: str, light: str, *, apply_floor: bool) -> list[Any]:
+    """The PAL calls an Adaptive paint of this one light would send for a scene, at transition 0."""
     if catalogue.defaults.adaptive is None or catalogue.defaults.areas is None:
         return []
-    row = bound_overrides(catalogue.defaults.areas, area, SCENE_SLEEP)
+    row = bound_overrides(catalogue.defaults.areas, area, scene)
     overrides = {
         "bri_min_override": row["bri_min"],
         "bri_max_override": row["bri_max"],
@@ -97,7 +105,7 @@ def baseline_plan(hass: HomeAssistant, catalogue: Catalogue, area: str, light: s
         target_brightness(sun, bounds),
         target_kelvin(sun, bounds),
         transition=0,
-        apply_floor=False,
+        apply_floor=apply_floor,
         lut=catalogue.defaults.lut,
     )
 
@@ -153,6 +161,8 @@ def async_setup_sleep_baseline(hass: HomeAssistant, loaded: Callable[[HomeAssist
         sleep = catalogue.defaults.sleep_or_default
         light = event.data["entity_id"]
         if not sleep.enforce_baseline_on_turn_on or light not in sleep.lights:
+            return
+        if catalogue.defaults.state_or_default.adopt_bare_turn_on:
             return
         if not listening(sleep.startup_grace):
             return

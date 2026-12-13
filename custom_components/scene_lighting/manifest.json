@@ -1,6 +1,9 @@
 {
   "domain": "scene_lighting",
   "name": "Scene Lighting",
+  "after_dependencies": [
+    "light"
+  ],
   "codeowners": [
     "@jincheng95"
   ],
@@ -17,5 +20,5 @@
   "issue_tracker": "https://github.com/jincheng95/scene_lighting/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.6.0"
+  "version": "0.7.0"
 }

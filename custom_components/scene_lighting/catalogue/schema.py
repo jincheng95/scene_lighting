@@ -959,6 +959,8 @@ class StateSettings:
       its zone has been vacant for the vacancy minutes.
     - A mood picked without a scene waits `scene_pick_timeout` seconds for a
       scene, then takes the mood's first scene.
+    - `adopt_bare_turn_on`: a dark light switched on with no level or colour
+      comes up as its area's scene expects, and the Sleep listener stands down.
     """
 
     backend: str = BACKEND_HELPERS
@@ -966,8 +968,9 @@ class StateSettings:
     keep_off_vacancy_minutes: int = 3
     keep_on_vacancy_minutes: int = 15
     scene_pick_timeout: int = 120
+    adopt_bare_turn_on: bool = False
 
-    FIELDS = ("backend", "keep_expiry_minutes", "keep_off_vacancy_minutes", "keep_on_vacancy_minutes", "scene_pick_timeout")
+    FIELDS = ("backend", "keep_expiry_minutes", "keep_off_vacancy_minutes", "keep_on_vacancy_minutes", "scene_pick_timeout", "adopt_bare_turn_on")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> StateSettings:
@@ -982,6 +985,7 @@ class StateSettings:
             keep_off_vacancy_minutes=_int(raw.get("keep_off_vacancy_minutes", 3), f"{path}.keep_off_vacancy_minutes", 1, 1440),
             keep_on_vacancy_minutes=_int(raw.get("keep_on_vacancy_minutes", 15), f"{path}.keep_on_vacancy_minutes", 1, 1440),
             scene_pick_timeout=_int(raw.get("scene_pick_timeout", 120), f"{path}.scene_pick_timeout", 1, 3600),
+            adopt_bare_turn_on=_bool(raw.get("adopt_bare_turn_on", False), f"{path}.adopt_bare_turn_on"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -991,6 +995,7 @@ class StateSettings:
             "keep_off_vacancy_minutes": self.keep_off_vacancy_minutes,
             "keep_on_vacancy_minutes": self.keep_on_vacancy_minutes,
             "scene_pick_timeout": self.scene_pick_timeout,
+            "adopt_bare_turn_on": self.adopt_bare_turn_on,
         }
 
 

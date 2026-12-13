@@ -424,6 +424,17 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                 ],
                 help_text="The integration runs these timers under Entities. Under Helpers and Mirror the room controllers still run them.",
             ),
+            _section(
+                "Turn-on",
+                [
+                    _f(
+                        "adopt_bare_turn_on",
+                        "switch",
+                        "Scene on a plain turn-on",
+                        "A dark light switched on with no level or colour comes up as its area's mood and scene expect. The Sleep level listener stands down while this is on.",
+                    ),
+                ],
+            ),
         ],
     },
 }

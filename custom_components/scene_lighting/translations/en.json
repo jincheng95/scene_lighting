@@ -569,6 +569,20 @@
         }
       }
     },
+    "set_area_lights": {
+      "name": "Set area lights",
+      "description": "Holds an area's lights on or off through its keep_on and keep_off pair, which the area controller follows. A zone whose lights are already there is left alone. Returns on, off or unchanged per zone.",
+      "fields": {
+        "area_name": {
+          "name": "Area",
+          "description": "Lighting area key or one of its HA areas"
+        },
+        "state": {
+          "name": "State",
+          "description": "on or off"
+        }
+      }
+    },
     "get_area_inputs": {
       "name": "Get area inputs",
       "description": "Returns an area's mood, scene, options, overrides, presence, light level and threshold.",
@@ -607,6 +621,16 @@
           "description": "The new value"
         }
       }
+    },
+    "reset_area_lighting": {
+      "name": "Reset area lighting",
+      "description": "Sends each light that was changed since the last paint back to how that paint left it. Applies no scene preset, so no light draws a new colour.",
+      "fields": {
+        "area_name": {
+          "name": "Area",
+          "description": "Lighting area key or one of its HA areas"
+        }
+      }
     }
   },
   "entity": {
@@ -632,6 +656,12 @@
       },
       "zone_active_scene": {
         "name": "{zone} active scene"
+      },
+      "active_lights": {
+        "name": "Active lights"
+      },
+      "zone_active_lights": {
+        "name": "{zone} active lights"
       }
     },
     "select": {
@@ -686,6 +716,22 @@
       },
       "zone_adaptive_max_kelvin": {
         "name": "{zone} adaptive max Kelvin"
+      }
+    },
+    "button": {
+      "reset_lighting": {
+        "name": "Reset lighting"
+      },
+      "zone_reset_lighting": {
+        "name": "{zone} reset lighting"
+      }
+    },
+    "binary_sensor": {
+      "lighting_changed": {
+        "name": "Lighting changed"
+      },
+      "zone_lighting_changed": {
+        "name": "{zone} lighting changed"
       }
     }
   }

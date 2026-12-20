@@ -7,6 +7,8 @@ Every run files a decision; a caller that asks for a response gets it back.
 
 from __future__ import annotations
 
+import time
+
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -16,7 +18,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 
 from ..area_state import AREA_STATE_STEPS
 from ..const import DOMAIN, PORTED_SERVICES
-from ..decisions import decision_log, in_flight, recording
+from ..decisions import decision_log, in_flight, last_paint, recording
 from ..steps import Run
 from ..tasks import tracked_run
 from .adaptive import paint_adaptive, paint_area_matter_adaptive
@@ -88,6 +90,8 @@ def async_setup_painters(hass: HomeAssistant, loaded_store: Callable[[HomeAssist
                     await painter(Run(hass, call.context, catalogue), data)
             finally:
                 running[area] -= track
+                if track:
+                    last_paint(hass)[area] = time.monotonic()
             return decision.to_dict() if call.return_response else None
 
         return handle

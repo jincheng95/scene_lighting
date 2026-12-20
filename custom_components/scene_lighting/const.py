@@ -34,7 +34,7 @@ STATE_STORAGE_VERSION: Final = 1
 
 # Entity platforms for the per-area entities.
 
-PLATFORMS: Final = ("number", "select", "sensor", "switch")
+PLATFORMS: Final = ("binary_sensor", "button", "number", "select", "sensor", "switch")
 
 # WLED segment roles, in the order the role map lists them.
 
@@ -79,6 +79,7 @@ AREA_STATE_SERVICES: Final = {
 STATE_SERVICES: Final = (
     "set_area_state",
     "set_keep_override",
+    "set_area_lights",
     "get_area_inputs",
     "restore_pre_sleep",
     "get_wled_bookkeeping",

@@ -21,7 +21,9 @@ Within a taken call, a light is repainted only when it
 What the light gets depends on the area's mood and scene.
 
 - Adaptive: the level and colour temperature PAL paints for the scene, with
-  the light's label profile and LUT. Sleep uses the Sleep baseline.
+  the light's label profile and LUT. Sleep uses the Sleep baseline. A light
+  the Adaptive paints skip gets the same values when switched on by hand,
+  unless it is a WLED segment, which keeps the plain turn-on.
 - A colour scene, colour light: the scene preset applied to this one light
   at the scene's level. A dominant-colour or native-effect light gets those.
 - A colour scene, brightness-only light: the scene's warm level. A light the
@@ -51,7 +53,8 @@ from . import calls
 from .catalogue.schema import Catalogue
 from .const import DOMAIN, MOOD_ADAPTIVE, SCENE_SLEEP
 from .decisions import decision_log, in_flight, note_branch, note_read, recording
-from .labels import LightProfile, profile_from_hass, scene_warm_pct
+from .hassview import device_entities, device_id, label_entities
+from .labels import WLED_MASTER, LightProfile, profile_from_hass, scene_warm_pct
 from .preview import KIND_CT, KIND_RGB, _scene, area_lights, light_kind
 from .resolvers import resolve_scene_preset
 from .sleep_baseline import adaptive_plan, light_area
@@ -100,12 +103,19 @@ def picked(hass: HomeAssistant, catalogue: Catalogue, area: str) -> tuple[str, s
     return None if mood in NO_PICK or scene in NO_PICK else (mood, scene)
 
 
+def on_wled_device(hass: HomeAssistant, light: str) -> bool:
+    """The light is a segment of a WLED strip, whose master carries the master label."""
+    device = device_id(hass, light)
+    masters = label_entities(hass, WLED_MASTER)
+    return device is not None and any(e in masters for e in device_entities(hass, device))
+
+
 def expected(hass: HomeAssistant, catalogue: Catalogue, area: str, light: str, profile: LightProfile, mood: str, scene: str) -> list[Step]:
     """The calls that bring one dark light up in its area's scene. Empty when the plain turn-on stands."""
     if profile.wled_master or profile.no_auto or profile.magic_area_group:
         return []
     if mood == MOOD_ADAPTIVE:
-        if profile.no_adaptive:
+        if profile.no_adaptive and on_wled_device(hass, light):
             return []
         plan = adaptive_plan(hass, catalogue, area, scene, light, apply_floor=scene != SCENE_SLEEP)
         return [Step(LIGHT, TURN_ON, dict(p.data), {"entity_id": list(p.entity_ids)}) for p in plan]

@@ -65,3 +65,48 @@ Every service is listed with its fields under **Developer tools → Actions**, d
 - A light switched on at the device never reaches the wrapper. The Sleep baseline listener keeps running and corrects the lights it lists.
 - An off paint under Sleep sets the Sleep level only on lit lights that stay on. Without the switch it also sets it on lit lights about to go dark, so that a later plain turn-on comes up dim; that shows as a warm flash before the lights go off.
 - Home Assistant has no public hook for this. The integration replaces the registered `light.turn_on` and `light.toggle` handlers and restores them on unload. An error while planning sends the call on unchanged, and an error while painting one light sends that light a plain turn-on.
+
+## Reset lighting
+
+The integration tracks, per zone, which lights still look as the last paint left them.
+
+| Piece | What it is |
+|---|---|
+| Baseline | Per light, the state it reported while a painter ran for its zone and for 10 s after. A report that carries a user's or an automation's own context is compared, never taken as baseline |
+| Changed light | A light whose later report differs from its baseline beyond a tolerance |
+| `button.<zone>_reset_lighting` | Sends each changed light back to its baseline. Unavailable while no light is changed |
+| `binary_sensor.<zone>_lighting_changed` | On while some light is changed. Attribute `lights` lists them |
+| `scene_lighting.reset_area_lighting` | The same reset by lighting area key or HA area |
+
+- A reset sends `light.turn_off`, or `light.turn_on` with the baseline's brightness, colour and effect. It applies no scene preset, so no light draws a new colour.
+- Tolerances: brightness 8 of 255, 150 K, 6 on hue and saturation, 12 per RGBW channel.
+- Tracked lights are the area painter's pools: the zone's Magic Areas lights less the labelled-out ones, WLED masters, role segments and the Sleep set.
+- A reset never writes a baseline. A light stays changed until it reports its baseline again, and a light that becomes unavailable drops off the list.
+- A reset waits up to 15 s for a running paint to end.
+- A bare turn-on the integration adopted counts as a change, because no paint asked for it.
+- While a colour scene rotates its colours on a timer, only on/off and brightness are compared and restored.
+- Baselines live in memory and outlive an entry reload. After a restart each light's first state is its baseline.
+- A light that reports its painted state later than 10 s after the paint, without a context, reads as changed until the next paint.
+- A WLED segment goes back to its colour, brightness and effect. Palette and speed are not restored.
+
+## Active lights
+
+`sensor.<area>[_<zone>]_active_lights` counts the zone's lit light devices.
+
+| Field | Value |
+|---|---|
+| State | Lit devices. A WLED strip counts once, whatever its master and segments do |
+| `device_ids` | Device registry ids of the lit devices. A light without a device stands under its entity id |
+| `entity_ids` | Every lit light, WLED segments included |
+| `entity_count` | The length of `entity_ids` |
+| `device_count` | Every light device in the zone, lit or dark |
+
+- The zone's lights are the single `light.*` entities whose area, or whose device's area, is the zone. Light groups are left out.
+- Lights labelled out of automation still count, because the sensor reports what is lit.
+
+`scene_lighting.set_area_lights {area_name, state}` holds an area's lights on or off.
+
+- It raises one of the zone's keep switches and clears the other, as the override toggle does. The area controller then paints or darkens the zone.
+- A zone that already has a lit device is left alone for `on`, and a zone with none is left alone for `off`.
+- The response lists `on`, `off` or `unchanged` per zone.
+- `scene_lighting.apply_area_lighting` remains the direct painter call. It sets no keep switch, so the controller's next presence change can undo it.

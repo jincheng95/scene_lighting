@@ -16,6 +16,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .bare_turn_on import async_setup_bare_turn_on
 from .catalogue import CatalogueError, CatalogueStore
+from .conformity import async_setup_conformity, async_setup_conformity_service
 from .const import DOMAIN, PLATFORMS
 from .image_http import async_setup_image_views
 from .painters import async_setup_painters
@@ -39,6 +40,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_setup_services(hass)
     async_setup_state_services(hass)
     async_setup_painters(hass, loaded_store)
+    async_setup_conformity_service(hass)
     async_setup_websocket(hass)
     async_setup_image_views(hass)
     return True
@@ -69,6 +71,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SceneLightingConfigEntry
     layer = await async_setup_state(hass, entry, store)
     entry.async_on_unload(async_setup_sleep_baseline(hass, loaded_store))
     entry.async_on_unload(async_setup_bare_turn_on(hass, loaded_store))
+    entry.async_on_unload(async_setup_conformity(hass, lambda _: store))
     if layer.managed:
         layer.forwarded = True
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

@@ -23,6 +23,7 @@ from homeassistant.util import dt as dt_util
 DEFAULT_SIZE = 50
 DATA_DECISIONS = "scene_lighting_decisions"
 DATA_IN_FLIGHT = "scene_lighting_in_flight"
+DATA_LAST_PAINT = "scene_lighting_last_paint"
 GLOBAL_AREA = "*"
 
 _current: ContextVar[Decision | None] = ContextVar("scene_lighting_decision", default=None)
@@ -85,6 +86,11 @@ class DecisionLog:
 def in_flight(hass: HomeAssistant) -> dict[str, int]:
     """Painter runs in progress, per area."""
     return hass.data.setdefault(DATA_IN_FLIGHT, {})
+
+
+def last_paint(hass: HomeAssistant) -> dict[str, float]:
+    """When each area's last painter run ended, on the monotonic clock."""
+    return hass.data.setdefault(DATA_LAST_PAINT, {})
 
 
 def decision_log(hass: HomeAssistant) -> DecisionLog:

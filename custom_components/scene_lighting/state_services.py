@@ -22,6 +22,7 @@ import homeassistant.helpers.config_validation as cv
 from .area_state import set_area_mood_scene
 from .const import DOMAIN
 from .filters import to_float
+from .light_count import count_lights
 from .painters.area import tracker_parts
 from .services import loaded_store
 from .state import StateLayer, layer_of
@@ -48,6 +49,7 @@ SET_KEEP_SCHEMA = probatio.Schema(
         probatio.Optional("source", default="service"): cv.string,
     }
 )
+SET_LIGHTS_SCHEMA = probatio.Schema({probatio.Required("area_name"): cv.string, probatio.Required("state"): probatio.In(("on", "off"))})
 AREA_SCHEMA = probatio.Schema({probatio.Required("area_name"): cv.string})
 SET_WLED_SCHEMA = probatio.Schema({probatio.Required("name"): probatio.In(WLED_TEXTS), probatio.Required("value"): cv.string})
 
@@ -140,6 +142,23 @@ def async_setup_state_services(hass: HomeAssistant) -> None:
         for ref in refs:
             await found.write(run(call), ref, "on" if call.data["state"] else "off", source=call.data["source"], domain="input_boolean")
 
+    async def set_area_lights(call: ServiceCall) -> ServiceResponse:
+        """Hold a zone's lights on or off through its keep pair. A zone already there is left alone."""
+        found = layer(hass)
+        key, zones = area(found, call.data["area_name"])
+        want_on = call.data["state"] == "on"
+        raise_kind, clear_kind = (KEEP_ON, KEEP_OFF) if want_on else (KEEP_OFF, KEEP_ON)
+        refs = {zone: (ref_of(found, Slot(clear_kind, key, zone)), ref_of(found, Slot(raise_kind, key, zone))) for zone in zones}
+        result: dict[str, str] = {}
+        for zone, (clear, hold) in refs.items():
+            if bool(count_lights(hass, zone).lit_devices) == want_on:
+                result[zone] = "unchanged"
+                continue
+            await found.write(run(call), clear, "off", source="set_area_lights", domain="input_boolean")
+            await found.write(run(call), hold, "on", source="set_area_lights", domain="input_boolean")
+            result[zone] = call.data["state"]
+        return {"zones": result}
+
     async def get_area_inputs(call: ServiceCall) -> ServiceResponse:
         found = layer(hass)
         key, zones = area(found, call.data["area_name"])
@@ -165,6 +184,7 @@ def async_setup_state_services(hass: HomeAssistant) -> None:
     for name, handler, schema, response in (
         ("set_area_state", set_area_state, SET_AREA_STATE_SCHEMA, SupportsResponse.OPTIONAL),
         ("set_keep_override", set_keep_override, SET_KEEP_SCHEMA, SupportsResponse.NONE),
+        ("set_area_lights", set_area_lights, SET_LIGHTS_SCHEMA, SupportsResponse.OPTIONAL),
         ("get_area_inputs", get_area_inputs, AREA_SCHEMA, SupportsResponse.ONLY),
         ("restore_pre_sleep", restore_pre_sleep, AREA_SCHEMA, SupportsResponse.OPTIONAL),
         ("get_wled_bookkeeping", get_wled_bookkeeping, probatio.Schema({}), SupportsResponse.ONLY),

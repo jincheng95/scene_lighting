@@ -572,6 +572,20 @@ set_keep_override:
       selector:
         text:
 
+set_area_lights:
+  fields:
+    area_name:
+      required: true
+      example: office
+      selector:
+        text:
+    state:
+      required: true
+      example: "on"
+      selector:
+        select:
+          options: ["on", "off"]
+
 get_area_inputs:
   fields:
     area_name:
@@ -581,6 +595,14 @@ get_area_inputs:
         text:
 
 restore_pre_sleep:
+  fields:
+    area_name:
+      required: true
+      example: office
+      selector:
+        text:
+
+reset_area_lighting:
   fields:
     area_name:
       required: true

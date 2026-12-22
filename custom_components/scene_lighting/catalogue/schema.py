@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
-from ..art import STYLES
+from ..art import TYPES
 from ..colour import DEFAULT_GAMMA, DEFAULT_GREEN_GAIN
 from ..const import (
     BACKEND_HELPERS,
@@ -23,6 +23,7 @@ from ..const import (
     SECTION_AREAS,
     SECTION_DEFAULTS,
     SECTION_MOODS,
+    SECTION_PLAYLISTS,
     SECTION_SCENES,
     SECTION_WLED_ROLES,
     SECTIONS,
@@ -88,7 +89,18 @@ def _key(value: Any, path: str) -> str:
 
 
 _MONTH_DAY = re.compile(r"^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
+_CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+
+
+def _window(value: Any, path: str, pattern: re.Pattern[str], form: str) -> dict[str, str]:
+    """A start and an end, each in the given form."""
+    value = dict(_mapping(value, path))
+    _no_extra(value, ("start", "end"), path)
+    for edge in ("start", "end"):
+        if not isinstance(value.get(edge), str) or not pattern.match(value[edge]):
+            raise CatalogueError(f"{path}.{edge}", f"expected {form}")
+    return value
 
 
 # --- Moods ---------------------------------------------------------------------
@@ -96,14 +108,15 @@ _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 
 @dataclass(slots=True)
 class Mood:
-    """A mood: its scene order, an icon and an optional seasonal window."""
+    """A mood: its scene order, an icon, its abstract art type and an optional seasonal window."""
 
     scenes: list[str] = field(default_factory=list)
     icon: str | None = None
     seasonal: bool = False
     window: dict[str, str] | None = None
+    art: str | None = None
 
-    FIELDS = ("scenes", "icon", "seasonal", "window")
+    FIELDS = ("scenes", "icon", "art", "seasonal", "window")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> Mood:
@@ -118,22 +131,23 @@ class Mood:
         icon = raw.get("icon")
         if icon is not None:
             _str(icon, f"{path}.icon")
+        art = raw.get("art")
+        if art is not None and art not in TYPES:
+            raise CatalogueError(f"{path}.art", f"expected one of {', '.join(TYPES)}, got {art!r}")
         seasonal = raw.get("seasonal", False)
         if not isinstance(seasonal, bool):
             raise CatalogueError(f"{path}.seasonal", "expected true or false")
         window = raw.get("window")
         if window is not None:
-            window = dict(_mapping(window, f"{path}.window"))
-            _no_extra(window, ("start", "end"), f"{path}.window")
-            for edge in ("start", "end"):
-                if not isinstance(window.get(edge), str) or not _MONTH_DAY.match(window[edge]):
-                    raise CatalogueError(f"{path}.window.{edge}", "expected MM-DD")
-        return cls(scenes=scenes, icon=icon, seasonal=seasonal, window=window)
+            window = _window(window, f"{path}.window", _MONTH_DAY, "MM-DD")
+        return cls(scenes=scenes, icon=icon, seasonal=seasonal, window=window, art=art)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"scenes": list(self.scenes)}
         if self.icon is not None:
             out["icon"] = self.icon
+        if self.art is not None:
+            out["art"] = self.art
         if self.seasonal:
             out["seasonal"] = True
         if self.window is not None:
@@ -155,60 +169,39 @@ SCENE_SOURCES: tuple[tuple[str, str], ...] = (
 )
 
 
-IMAGE_AUTO = "auto"
-IMAGE_PHOTO = "photo"
-IMAGE_WAVES = "waves"
-IMAGE_MODES = (IMAGE_AUTO, IMAGE_PHOTO, IMAGE_WAVES)
 DEFAULT_FOCAL = (0.5, 0.5)
 
 
 @dataclass(frozen=True, slots=True)
 class ImageSetting:
-    """How one scene's image is chosen. No painter reads it.
+    """How one scene's photo is cropped. No painter reads it.
 
-    - `mode`: `auto` follows `defaults.panel.image_mode`; `photo` serves the
-      photo when there is one; `waves` always serves wave art.
-    - `style`: a wave style, or "" for the house default.
-    - `focal`: the point of the photo that crops keep in view, each axis 0 to 1.
-
-    Only fields off their default are stored.
+    `focal` is the point of the photo that crops keep in view, each axis 0 to
+    1. It is stored only off its default. A store from before 0.10.0 can
+    still hold `mode` and `style`; they are read and dropped.
     """
 
-    mode: str = IMAGE_AUTO
-    style: str = ""
     focal: tuple[float, float] = DEFAULT_FOCAL
 
-    FIELDS = ("mode", "style", "focal")
+    FIELDS = ("focal",)
+    RETIRED = ("mode", "style")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> ImageSetting:
-        raw = _mapping(raw, path)
+        raw = {k: v for k, v in _mapping(raw, path).items() if k not in cls.RETIRED}
         _no_extra(raw, cls.FIELDS, path)
-        mode = raw.get("mode", IMAGE_AUTO)
-        if mode not in IMAGE_MODES:
-            raise CatalogueError(f"{path}.mode", f"expected one of {', '.join(IMAGE_MODES)}, got {mode!r}")
-        style = raw.get("style", "")
-        if style != "" and style not in STYLES:
-            raise CatalogueError(f"{path}.style", f"expected one of {', '.join(STYLES)} or empty, got {style!r}")
         focal = raw.get("focal", list(DEFAULT_FOCAL))
         if not isinstance(focal, (list, tuple)) or len(focal) != 2:
             raise CatalogueError(f"{path}.focal", "expected [x, y]")
         x, y = (_number(v, f"{path}.focal[{i}]", 0, 1) for i, v in enumerate(focal))
-        return cls(mode=mode, style=style, focal=(x, y))
+        return cls(focal=(x, y))
 
     @property
     def is_default(self) -> bool:
         return self == ImageSetting()
 
     def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        if self.mode != IMAGE_AUTO:
-            out["mode"] = self.mode
-        if self.style:
-            out["style"] = self.style
-        if self.focal != DEFAULT_FOCAL:
-            out["focal"] = list(self.focal)
-        return out
+        return {} if self.is_default else {"focal": list(self.focal)}
 
 
 @dataclass(slots=True)
@@ -916,42 +909,6 @@ class AreaStateSettings:
 
 
 @dataclass(slots=True)
-class PanelSettings:
-    """How scene images are chosen. No painter reads it.
-
-    - `image_mode` is the house default for a scene whose own mode is `auto`:
-      `auto` and `photo` serve a photo when there is one, else wave art;
-      `waves` always serves wave art.
-    - `wave_style` is the house wave style.
-
-    The 0.2.0 keys `scene_image_url` and `scene_image_overrides` are read
-    and dropped, so a store that still has them loads and loses them on the
-    next save.
-    """
-
-    image_mode: str = IMAGE_AUTO
-    wave_style: str = STYLES[0]
-
-    FIELDS = ("image_mode", "wave_style")
-    RETIRED = ("scene_image_url", "scene_image_overrides")
-
-    @classmethod
-    def from_dict(cls, raw: Any, path: str) -> PanelSettings:
-        raw = {k: v for k, v in _mapping(raw, path).items() if k not in cls.RETIRED}
-        _no_extra(raw, cls.FIELDS, path)
-        mode = raw.get("image_mode", IMAGE_AUTO)
-        if mode not in IMAGE_MODES:
-            raise CatalogueError(f"{path}.image_mode", f"expected one of {', '.join(IMAGE_MODES)}, got {mode!r}")
-        style = raw.get("wave_style", STYLES[0])
-        if style not in STYLES:
-            raise CatalogueError(f"{path}.wave_style", f"expected one of {', '.join(STYLES)}, got {style!r}")
-        return cls(image_mode=mode, wave_style=style)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"image_mode": self.image_mode, "wave_style": self.wave_style}
-
-
-@dataclass(slots=True)
 class StateSettings:
     """Where per-area state lives and how long overrides last.
 
@@ -1017,10 +974,13 @@ class Defaults:
     pipeline: PipelineSettings | None = None
     sleep: SleepSettings | None = None
     area_state: AreaStateSettings | None = None
-    panel: PanelSettings | None = None
     state: StateSettings | None = None
 
-    FIELDS = ("wled_roles", "adaptive", "lut", "areas", "pipeline", "sleep", "area_state", "panel", "state")
+    FIELDS = ("wled_roles", "adaptive", "lut", "areas", "pipeline", "sleep", "area_state", "state")
+
+    # Held the house image mode and wave style before 0.10.0; read and dropped.
+
+    RETIRED = ("panel",)
 
     @property
     def sleep_or_default(self) -> SleepSettings:
@@ -1032,7 +992,7 @@ class Defaults:
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> Defaults:
-        raw = _mapping(raw, path)
+        raw = {k: v for k, v in _mapping(raw, path).items() if k not in cls.RETIRED}
         _no_extra(raw, cls.FIELDS, path)
         return cls(
             wled_roles=DefaultRoles.from_dict(raw["wled_roles"], f"{path}.wled_roles") if raw.get("wled_roles") not in (None, {}) else RoleSet(),
@@ -1042,7 +1002,6 @@ class Defaults:
             pipeline=None if raw.get("pipeline") is None else PipelineSettings.from_dict(raw["pipeline"], f"{path}.pipeline"),
             sleep=None if raw.get("sleep") is None else SleepSettings.from_dict(raw["sleep"], f"{path}.sleep"),
             area_state=None if raw.get("area_state") is None else AreaStateSettings.from_dict(raw["area_state"], f"{path}.area_state"),
-            panel=None if raw.get("panel") is None else PanelSettings.from_dict(raw["panel"], f"{path}.panel"),
             state=None if raw.get("state") is None else StateSettings.from_dict(raw["state"], f"{path}.state"),
         )
 
@@ -1059,8 +1018,6 @@ class Defaults:
             out["sleep"] = self.sleep.to_dict()
         if self.area_state is not None:
             out["area_state"] = self.area_state.to_dict()
-        if self.panel is not None:
-            out["panel"] = self.panel.to_dict()
         if self.state is not None:
             out["state"] = self.state.to_dict()
         return out
@@ -1183,9 +1140,158 @@ def check_areas(areas: Mapping[str, LightingArea]) -> None:
             raise CatalogueError(f"{SECTION_AREAS}.{key}", f"the key names an area of {owner[key]}")
 
 
+# --- Playlists -------------------------------------------------------------------
+
+# The randomizer modes a playlist can stand in for, so a button that asks for
+# the mode plays the playlist.
+
+PLAYLIST_MODES = ("time_fit", "colorful")
+
+# How the odds spread: over every scene alike, or over moods first.
+
+SPREAD_SCENES = "scenes"
+SPREAD_MOODS = "moods"
+SPREADS = (SPREAD_SCENES, SPREAD_MOODS)
+MAX_WEIGHT = 100
+
+
+@dataclass(frozen=True, slots=True)
+class PlaylistEntry:
+    """One mood or scene of a playlist: its weight and when it may play.
+
+    `dates` is a yearly MM-DD window, both days included. `hours` is a daily
+    HH:MM window; its end is excluded and it may cross midnight.
+    """
+
+    weight: float = 1
+    dates: dict[str, str] | None = None
+    hours: dict[str, str] | None = None
+
+    FIELDS = ("weight", "dates", "hours")
+
+    @classmethod
+    def from_dict(cls, raw: Any, path: str) -> PlaylistEntry:
+        raw = _mapping(raw, path)
+        _no_extra(raw, cls.FIELDS, path)
+        dates, hours = raw.get("dates"), raw.get("hours")
+        if hours is not None:
+            hours = _window(hours, f"{path}.hours", _CLOCK, "HH:MM")
+            if hours["start"] == hours["end"]:
+                raise CatalogueError(f"{path}.hours", "start and end are the same time")
+        return cls(
+            weight=_number(raw.get("weight", 1), f"{path}.weight", 0, MAX_WEIGHT),
+            dates=None if dates is None else _window(dates, f"{path}.dates", _MONTH_DAY, "MM-DD"),
+            hours=hours,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"weight": self.weight}
+        if self.dates is not None:
+            out["dates"] = dict(self.dates)
+        if self.hours is not None:
+            out["hours"] = dict(self.hours)
+        return out
+
+
+@dataclass(slots=True)
+class Playlist:
+    """A named mix of moods and scenes for the randomizer.
+
+    - `moods`: moods whose scenes play. A seasonal mood plays while it is in
+      season, unless its entry has `dates` of its own.
+    - `scenes`: single scenes, keyed `<Mood> / <Scene>`. For a scene whose mood
+      is in the mix the weight multiplies, and 0 leaves the scene out. Any
+      other scene joins on its own.
+    - `spread`: `scenes` gives every scene the same base odds, `moods` splits
+      the odds over the moods first.
+    - `brightness`: when set, only scenes near a target play. The target runs
+      from `night` to `day` with the sun, and the window opens from
+      `tolerance` until `min_pool` scenes fit.
+    - `modes`: randomizer modes this playlist stands in for.
+    """
+
+    moods: dict[str, PlaylistEntry] = field(default_factory=dict)
+    scenes: dict[str, PlaylistEntry] = field(default_factory=dict)
+    icon: str | None = None
+    spread: str = SPREAD_SCENES
+    brightness: dict[str, int] | None = None
+    modes: list[str] = field(default_factory=list)
+
+    FIELDS = ("icon", "moods", "scenes", "spread", "brightness", "modes")
+    BRIGHTNESS = {"night": (0, 100), "day": (0, 100), "tolerance": (1, 100), "min_pool": (1, 1000)}
+
+    @classmethod
+    def from_dict(cls, raw: Any, path: str) -> Playlist:
+        raw = _mapping(raw, path)
+        _no_extra(raw, cls.FIELDS, path)
+        icon = raw.get("icon")
+        if icon is not None:
+            _str(icon, f"{path}.icon")
+        spread = raw.get("spread", SPREAD_SCENES)
+        if spread not in SPREADS:
+            raise CatalogueError(f"{path}.spread", f"expected one of {', '.join(SPREADS)}, got {spread!r}")
+        brightness = raw.get("brightness")
+        if brightness is not None:
+            brightness = _mapping(brightness, f"{path}.brightness")
+            _fields(brightness, tuple(cls.BRIGHTNESS), f"{path}.brightness")
+            brightness = {k: _int(brightness[k], f"{path}.brightness.{k}", lo, hi) for k, (lo, hi) in cls.BRIGHTNESS.items()}
+        modes = _list_of(raw.get("modes", []), f"{path}.modes", _str)
+        for mode in modes:
+            if mode not in PLAYLIST_MODES or modes.count(mode) > 1:
+                raise CatalogueError(f"{path}.modes", f"expected {' or '.join(PLAYLIST_MODES)}, each once, got {mode!r}")
+
+        def entries(name: str, check: Any) -> dict[str, PlaylistEntry]:
+            rows = _mapping(raw.get(name, {}), f"{path}.{name}")
+            return {check(k, f"{path}.{name}"): PlaylistEntry.from_dict(v, f"{path}.{name}.{k}") for k, v in rows.items()}
+
+        return cls(
+            moods=entries("moods", _key),
+            scenes=entries("scenes", _mood_scene),
+            icon=icon,
+            spread=spread,
+            brightness=brightness,
+            modes=modes,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {} if self.icon is None else {"icon": self.icon}
+        out["moods"] = {k: e.to_dict() for k, e in self.moods.items()}
+        if self.scenes:
+            out["scenes"] = {k: e.to_dict() for k, e in self.scenes.items()}
+        out["spread"] = self.spread
+        if self.brightness is not None:
+            out["brightness"] = dict(self.brightness)
+        if self.modes:
+            out["modes"] = list(self.modes)
+        return out
+
+
+def _mood_scene(key: Any, path: str) -> str:
+    mood, sep, scene = _str(key, path).partition(" / ")
+    if not (mood and sep and scene):
+        raise CatalogueError(path, f"expected '<Mood> / <Scene>', got {key!r}")
+    return key
+
+
+def check_playlists(playlists: Mapping[str, Playlist]) -> None:
+    """One playlist per randomizer mode."""
+    owner: dict[str, str] = {}
+    for name, playlist in playlists.items():
+        for mode in playlist.modes:
+            if mode in owner:
+                raise CatalogueError(f"{SECTION_PLAYLISTS}.{name}.modes", f"{owner[mode]} already stands in for {mode}")
+            owner[mode] = name
+
+
 # --- Whole catalogue -----------------------------------------------------------
 
-RECORD_TYPES: dict[str, type] = {SECTION_MOODS: Mood, SECTION_SCENES: Scene, SECTION_WLED_ROLES: RoleSet, SECTION_AREAS: LightingArea}
+RECORD_TYPES: dict[str, type] = {
+    SECTION_MOODS: Mood,
+    SECTION_SCENES: Scene,
+    SECTION_WLED_ROLES: RoleSet,
+    SECTION_AREAS: LightingArea,
+    SECTION_PLAYLISTS: Playlist,
+}
 
 # Defaults behave as a section of named records.
 
@@ -1197,7 +1303,6 @@ DEFAULT_RECORD_TYPES: dict[str, Any] = {
     "pipeline": PipelineSettings,
     "sleep": SleepSettings,
     "area_state": AreaStateSettings,
-    "panel": PanelSettings,
     "state": StateSettings,
 }
 
@@ -1211,6 +1316,7 @@ class Catalogue:
     wled_roles: dict[str, RoleSet] = field(default_factory=dict)
     defaults: Defaults = field(default_factory=Defaults)
     areas: dict[str, LightingArea] = field(default_factory=dict)
+    playlists: dict[str, Playlist] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, raw: Any) -> Catalogue:
@@ -1222,10 +1328,12 @@ class Catalogue:
             wled_roles=parse_section(SECTION_WLED_ROLES, raw.get(SECTION_WLED_ROLES, {})),
             defaults=Defaults.from_dict(raw.get(SECTION_DEFAULTS, {}), SECTION_DEFAULTS),
             areas=parse_section(SECTION_AREAS, raw.get(SECTION_AREAS, {})),
+            playlists=parse_section(SECTION_PLAYLISTS, raw.get(SECTION_PLAYLISTS, {})),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {section: self.section_dict(section) for section in SECTIONS}
+        """Every section. Playlists stay out while there are none, so 0.9.0 can still read the store."""
+        return {section: self.section_dict(section) for section in SECTIONS if section != SECTION_PLAYLISTS or self.playlists}
 
     def section_dict(self, section: str) -> dict[str, Any]:
         if section == SECTION_DEFAULTS:
@@ -1241,13 +1349,15 @@ _KEY_CHECKS: dict[str, Any] = {SECTION_WLED_ROLES: role_key, SECTION_AREAS: _are
 
 
 def parse_section(section: str, raw: Any) -> dict[str, Any]:
-    """Validate one keyed section: moods, scenes, wled_roles or areas."""
+    """Validate one keyed section: any but defaults."""
     raw = _mapping({} if raw is None else raw, section)
     record_type = RECORD_TYPES[section]
     check = _KEY_CHECKS.get(section, _key)
     records = {check(key, section): record_type.from_dict(value, f"{section}.{key}") for key, value in raw.items()}
     if section == SECTION_AREAS:
         check_areas(records)
+    if section == SECTION_PLAYLISTS:
+        check_playlists(records)
     return records
 
 

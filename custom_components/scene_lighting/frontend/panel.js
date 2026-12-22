@@ -14,6 +14,7 @@ import { DefaultsView } from "./views/defaults.js";
 import { GroupView } from "./views/group.js";
 import { HouseView } from "./views/house.js";
 import { LightsView } from "./views/lights.js";
+import { PlaylistsView } from "./views/playlists.js";
 import { PreviewView } from "./views/preview.js";
 import { SceneEditorView } from "./views/scene-editor.js";
 import { ScenesView } from "./views/scenes.js";
@@ -29,6 +30,7 @@ const CLOSE_PATH = "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.4
 
 const TABS = [
   { id: "scenes", title: "Scenes", View: ScenesView },
+  { id: "playlists", title: "Playlists", View: PlaylistsView },
   { id: "areas", title: "Areas", View: AreasView },
   { id: "lights", title: "Lights", View: LightsView },
   {

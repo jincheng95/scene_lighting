@@ -12,21 +12,43 @@
 // While a slider or number box is in use, a landing write waits to redraw
 // until the user lets go.
 
-import { button, dualRange, linkChip, rangeInput, toggleSwitch } from "../lib/controls.js";
+import { button, dualRange, goLink, linkChip, rangeInput, toggleSwitch } from "../lib/controls.js";
 import { append, debounce, errorBox, field, h, replace, select } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
 import { areaIcon, icon, lightIcon } from "../lib/icons.js";
-import { STATUS, classesFor, facetOptions, formatValue, groupLights, hasIssue, labelFor, parseNumber, repairOptions, validateValue, whiteRange, writeSummary } from "../lib/labels.js";
+import {
+  STATUS,
+  abilityOptions,
+  anyFacet,
+  classesFor,
+  facetOptions,
+  formatValue,
+  groupLights,
+  hasIssue,
+  labelFor,
+  noFacets,
+  parseNumber,
+  repairOptions,
+  validateValue,
+  whiteLimits,
+  whiteRange,
+  writeSummary,
+} from "../lib/labels.js";
 
 const WRITE_DELAY = 300;
 
-// The list filters: key, title and the text for no choice.
+// The single-choice filters: key, title and the text for no choice.
 
 const FILTERS = [
-  ["ability", "Can do", "Any ability"],
-  ["whites", "White range", "Any white range"],
   ["maker", "Maker", "Any maker"],
   ["protocol", "Connection", "Any connection"],
+];
+
+// The white sliders: key, title, what a value asks of a light, and the end that asks nothing.
+
+const WHITES = [
+  ["warm", "Warmest white", (k) => `${k} K or warmer`, "max"],
+  ["cool", "Coolest white", (k) => `${k} K or cooler`, "min"],
 ];
 
 const slotOf = (light, key) => `${light.entity_id}|${key}`;
@@ -37,7 +59,7 @@ export class LightsView {
     this.el = h("div");
     this.query = "";
     this.onlyIssues = false;
-    this.facets = { ability: "", whites: "", maker: "", protocol: "" };
+    this.facets = noFacets();
     this.selected = null;
     this.busy = new Set();
     this.adding = new Set();
@@ -93,6 +115,7 @@ export class LightsView {
   render() {
     this.listEl = h("div");
     this.filtersEl = h("div", { class: "filters" });
+    this.whitesEl = h("div");
     this.detailEl = h("div");
     const search = h("input", {
       type: "search",
@@ -107,7 +130,7 @@ export class LightsView {
       "div",
       { class: "card" },
       h("div", { class: "row" }, search),
-      this.filtersEl,
+      h("div", null, this.filtersEl, this.whitesEl),
       h(
         "div",
         { class: "row" },
@@ -121,32 +144,81 @@ export class LightsView {
     else if (narrow) replace(this.el, listCard);
     else replace(this.el, h("div", { class: "split" }, listCard, this.detailEl));
     this.renderFilters();
+    this.renderWhites();
     this.renderList();
     this.renderDetail();
   }
 
+  // Ability chips, maker and connection. A light must have every ability chosen.
+
   renderFilters() {
-    const set = (key, value) => ((this.facets[key] = value), this.renderFilters(), this.renderList());
+    const active = this.el.getRootNode()?.activeElement?.dataset.focus;
+    const { lights, abilities = [] } = this.data;
+    const set = (patch) => ((this.facets = { ...this.facets, ...patch }), this.renderFilters(), this.renderList());
+    const flip = (value) => (this.facets.abilities.includes(value) ? this.facets.abilities.filter((a) => a !== value) : [...this.facets.abilities, value]);
     replace(
       this.filtersEl,
-      FILTERS.map(([key, title, any]) =>
-        select(
-          [{ value: "", text: any }, ...facetOptions(this.data.lights, key, this.facets, key === "ability" ? this.data.abilities : null)],
-          this.facets[key],
-          (value) => set(key, value),
-          { "aria-label": title },
+      h(
+        "div",
+        { class: "filter-chips", role: "group", "aria-label": "Can do all of" },
+        abilityOptions(lights, this.facets, abilities).map((o) =>
+          h(
+            "button",
+            {
+              class: "chip pick",
+              type: "button",
+              "aria-pressed": String(o.on),
+              "data-focus": `ability|${o.value}`,
+              disabled: !o.on && !o.count,
+              onclick: () => set({ abilities: flip(o.value) }),
+            },
+            `${o.title} (${o.count})`,
+          ),
         ),
       ),
-      Object.values(this.facets).some(Boolean)
-        ? button("Clear filters", () => ((this.facets = { ability: "", whites: "", maker: "", protocol: "" }), this.renderFilters(), this.renderList()), "small")
-        : null,
+      FILTERS.map(([key, title, any]) =>
+        select([{ value: "", text: any }, ...facetOptions(lights, key, this.facets)], this.facets[key], (value) => set({ [key]: value }), { "aria-label": title }),
+      ),
+      anyFacet(this.facets) ? button("Clear filters", () => ((this.facets = noFacets()), this.renderFilters(), this.renderWhites(), this.renderList()), "small") : null,
+    );
+    if (active?.startsWith("ability|")) this.filtersEl.querySelector(`[data-focus="${CSS.escape(active)}"]`)?.focus();
+  }
+
+  // The two white sliders. They stay in place while the other filters redraw,
+  // so a drag or an arrow key is never cut short.
+
+  renderWhites() {
+    const limits = whiteLimits(this.data.lights);
+    replace(
+      this.whitesEl,
+      WHITES.filter(([key]) => limits[key]).map(([key, title, text, rest]) => {
+        const { min, max } = limits[key];
+        const neutral = limits[key][rest];
+        const readout = h("span", { class: "readout" });
+        const apply = (value) => {
+          const next = value === null || !Number.isFinite(value) || value === neutral ? null : value;
+          this.facets[key] = next;
+          readout.textContent = next ? text(next) : "Any";
+        };
+        const slider = rangeInput({
+          value: this.facets[key] ?? neutral,
+          min,
+          max,
+          step: 100,
+          label: title,
+          onInput: (v) => (apply(v), this.renderList()),
+          onCommit: (v) => (apply(v), this.renderList(), this.renderFilters()),
+        });
+        apply(this.facets[key] ?? neutral);
+        return h("div", { class: "white-filter" }, h("div", { class: "level-ends" }, h("span", null, title), readout), slider);
+      }),
     );
   }
 
   renderList() {
     const hass = this.ctx.hass();
     const groups = groupLights(this.data.lights, this.data.areas, this.query, { onlyIssues: this.onlyIssues, ...this.facets });
-    const filtering = Boolean(this.query.trim()) || this.onlyIssues || Object.values(this.facets).some(Boolean);
+    const filtering = Boolean(this.query.trim()) || this.onlyIssues || anyFacet(this.facets);
     this.areaFolds.reset();
     replace(
       this.listEl,
@@ -157,8 +229,9 @@ export class LightsView {
           tag: "h3",
           cls: "fold-group",
           open: filtering,
-          aside: g.area_id ? linkChip("Area", () => this.ctx.open("areas", { area: g.area_id }), { "aria-label": `Open ${g.name} in Areas` }) : null,
-          header: [areaIcon(g, hass), h("span", { class: "grow" }, g.name), h("span", { class: "muted" }, `${g.lights.length}`)],
+          aside: g.area_id ? goLink(`Open ${g.name} in Areas`, () => this.ctx.open("areas", { area: g.area_id })) : h("span"),
+          tail: h("span", { class: "muted fold-tail" }, `${g.lights.length}`),
+          header: [areaIcon(g, hass), h("span", null, g.name)],
           body: h(
             "ul",
             { class: "list" },
@@ -287,15 +360,10 @@ export class LightsView {
       ),
       h(
         "div",
-        { class: "field" },
-        h("span", { class: "field-label" }, "Open"),
-        h(
-          "div",
-          { class: "row" },
-          here ? linkChip([areaIcon(here, this.ctx.hass()), here.name], () => this.ctx.open("areas", { area: here.area_id })) : null,
-          linkChip([icon("mdi:cog"), "Entity settings"], () => this.ctx.entity(light.entity_id, "settings")),
-          light.device_id ? linkChip([icon("mdi:devices"), light.device_name || "Device"], () => this.ctx.ha(`/config/devices/device/${light.device_id}`)) : null,
-        ),
+        { class: "row place-links" },
+        here ? linkChip([areaIcon(here, this.ctx.hass()), here.name], () => this.ctx.open("areas", { area: here.area_id })) : null,
+        linkChip([icon("mdi:cog"), "Entity settings"], () => this.ctx.entity(light.entity_id, "settings")),
+        light.device_id ? linkChip([icon("mdi:devices"), light.device_name || "Device"], () => this.ctx.ha(`/config/devices/device/${light.device_id}`)) : null,
       ),
     );
   }

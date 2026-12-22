@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-import math
+import dataclasses
 import random
 from typing import Any
 
@@ -28,11 +28,13 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from . import calls
-from .catalogue.schema import AreaStateSettings
+from .catalogue.schema import AreaStateSettings, Playlist
 from .const import BACKEND_ENTITIES, DOMAIN, MOOD_ADAPTIVE, SCENE_SLEEP
 from .decisions import note_branch, note_read
 from .filters import to_float, to_int
 from .hassview import is_state, state_attr, states
+from .playlists import Moment, draw, fit_width, in_window, number, playlist_for_mode, target_level
+from .playlists import pick as pick_scene
 from .state import layer as area_state
 from .state.slots import KEEP_OFF, KEEP_ON, MOOD, SCENE, TRACKER, Slot
 from .steps import Run, required
@@ -210,32 +212,51 @@ def choose(pick: Any, items: list[str]) -> str:
     return pick.choice(items) if items else ""
 
 
-def is_number(value: Any) -> bool:
-    try:
-        return math.isfinite(float(value))
-    except (TypeError, ValueError):
-        return False
-
-
 def time_fit_target(hass: HomeAssistant, rand: Mapping[str, Any]) -> float:
     """T on the perceived-brightness scale for the sun position now; 50 without one."""
-    sun = states(hass, rand["sun_sensor"])
-    if not is_number(sun):
-        return 50
-    c = min(max(float(sun), -1), 1)
-    lo, hi = rand["fit"]["lo"], rand["fit"]["hi"]
-    return round(lo + (hi - lo) * (c + 1) / 2, 1)
+    return target_level(rand["fit"]["lo"], rand["fit"]["hi"], number(states(hass, rand["sun_sensor"])))
 
 
-def fit_window(pool: list[str], pn: Mapping[str, int], target: float, tolerance: float, min_pool: int) -> float:
-    """Widen by 5 each side until `min_pool` scenes fit or the window spans 0-100."""
-    width = tolerance
-    for k in range(21):
-        width = tolerance + 5 * k
-        fits = sum(1 for s in pool if abs(pn[s] - target) <= width)
-        if fits >= min_pool or (target - width <= 0 and target + width >= 100):
-            break
-    return width
+def moment_now(run: Run) -> Moment:
+    """This moment: local time, the sun sensor, and each season's live switch."""
+    rand, hass = settings(run).randomizer, run.hass
+    moods = run.catalogue.moods
+
+    def in_season(mood: str) -> bool:
+        toggle = rand["seasonal"].get(mood)
+        return area_state.is_on(hass, toggle) if toggle else in_window(moods[mood].window, dt_util.now().date())
+
+    return Moment(dt_util.now(), number(states(hass, rand["sun_sensor"])), in_season)
+
+
+def _offered(hass: HomeAssistant, playlist: Playlist, mood_select: str) -> Playlist:
+    """The playlist without the moods a helper select does not list, because the helper refuses them."""
+    layer = area_state.layer_of(hass)
+    if layer is not None and layer.backend == BACKEND_ENTITIES:
+        return playlist
+    listed = area_state.options(hass, mood_select)
+    return dataclasses.replace(
+        playlist,
+        moods={m: e for m, e in playlist.moods.items() if m in listed},
+        scenes={k: e for k, e in playlist.scenes.items() if k.partition(" / ")[0] in listed},
+    )
+
+
+async def play_playlist(run: Run, data: Mapping[str, Any], name: str) -> bool:
+    """Set one scene of a playlist on an area. False when the playlist has nothing to play now."""
+    s, hass = settings(run), run.hass
+    area = data.get("area_name")
+    row = area_row(s, area)
+    current = area_state.read(hass, row["scene"])
+    drawn = draw(run.catalogue, _offered(hass, run.catalogue.playlists[name], row["mood"]), moment_now(run), avoid=current)
+    chosen = pick_scene(rng(hass), drawn)
+    note_read(playlist=name, fit_t=drawn.target, fit_window=drawn.width, fit_pool_size=len(drawn.fitting))
+    if chosen is None:
+        return False
+    note_read(mood=chosen.mood, scene=chosen.scene)
+    keep = flag(data.get("keep_overrides", False))
+    await call_route(run, s.routes["set_area_mood_scene"], {"area_name": area, "mood": chosen.mood, "scene": chosen.scene, "keep_overrides": keep})
+    return True
 
 
 async def randomize_area_scene(run: Run, data: Mapping[str, Any]) -> None:
@@ -243,6 +264,23 @@ async def randomize_area_scene(run: Run, data: Mapping[str, Any]) -> None:
     rand, pick = s.randomizer, rng(hass)
     area, mode = data.get("area_name"), data.get("mode")
     row = area_row(s, area)
+
+    # A named playlist plays, or fails when it has nothing to play. A mode plays
+    # the playlist that stands in for it, and picks by itself when that one is empty.
+
+    if named := data.get("playlist"):
+        if named not in run.catalogue.playlists:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="unknown_playlist", translation_placeholders={"playlist": str(named)})
+        note_branch("playlist")
+        if not await play_playlist(run, data, named):
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="empty_playlist", translation_placeholders={"playlist": str(named)})
+        return
+    if stand_in := playlist_for_mode(run.catalogue, mode):
+        note_branch("playlist for the mode")
+        if await play_playlist(run, data, stand_in):
+            return
+        note_branch("the playlist is empty now")
+
     current_mood = area_state.read(hass, row["mood"])
     current_scene = area_state.read(hass, row["scene"])
     listed = area_state.options(hass, row["scene"])
@@ -267,8 +305,8 @@ async def randomize_area_scene(run: Run, data: Mapping[str, Any]) -> None:
         for m in non_adaptive:
             candidates += [sc for sc in presets[m] if sc in pn and sc not in candidates]
         target = time_fit_target(hass, rand)
-        width = fit_window(
-            candidates, pn, target, to_float(data.get("tolerance", rand["tolerance"]), rand["tolerance"]), to_int(data.get("min_pool", rand["min_pool"]), rand["min_pool"])
+        width = fit_width(
+            [pn[sc] for sc in candidates], target, to_float(data.get("tolerance", rand["tolerance"]), rand["tolerance"]), to_int(data.get("min_pool", rand["min_pool"]), rand["min_pool"])
         )
         fitting = [sc for sc in candidates if abs(pn[sc] - target) <= width]
         choices = [sc for sc in fitting if sc != current_scene] or fitting
@@ -384,6 +422,12 @@ async def scene_browser_randomize(run: Run, data: Mapping[str, Any]) -> None:
         "tolerance": to_float(data.get("tolerance", rand["tolerance"]), rand["tolerance"]),
         "min_pool": to_int(data.get("min_pool", rand["min_pool"]), rand["min_pool"]),
     }
+    if data.get("playlist"):
+        forward = {"playlist": data["playlist"]}
+
+        # The route can be a script that declares no playlist field.
+
+        route = f"{DOMAIN}.randomize_area_scene"
     if sent(data, "areas"):
         note_branch("areas")
         detail = f"mood {data.get('mood', '')}, fit {data.get('fit', 'off')}"

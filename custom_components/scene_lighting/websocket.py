@@ -1,8 +1,9 @@
-"""Websocket API for the panel: catalogue, decision log, lights and their labels, light groups, preview and scene images. Every command is admin-only."""
+"""Websocket API for the panel: catalogue, decision log, playlists, lights and their labels, light groups, preview and scene images. Every command is admin-only."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, time
 from functools import partial
 import math
 from pathlib import Path
@@ -12,32 +13,38 @@ import probatio
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import floor_registry as fr
 from homeassistant.helpers import label_registry as lr
+from homeassistant.util import dt as dt_util
 
 from . import calls
-from .art import STYLES
+from .area_state import moment_now
+from .art import DEFAULT_TYPE, MOOD_TYPES, TYPES
 from .catalogue import CatalogueChanged, CatalogueError, CatalogueStore
 from .catalogue.help import areas_help, defaults_help
-from .catalogue.schema import IMAGE_MODES, IMAGE_WAVES, SCENE_SOURCES
+from .catalogue.schema import SCENE_SOURCES, Catalogue, Playlist
 from .catalogue.yaml_io import is_empty
 from .const import COMPUTED_MOODS, DOMAIN, SECTION_SCENES, SECTIONS
 from .decisions import decision_log
 from .image_http import image_root, prerender
-from .images import SIZES, ImagePlan, delete_photo, import_folder, list_images, plan_for, rename_photo, wave_svg
+from .images import NAMED, SIZES, VARIANTS, ImagePlan, art_svg, delete_photo, import_folder, list_images, plan_for, rename_photo
 from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, bound_pairs, entity_labels, label_classes, label_groups, label_state, profile_from_hass, relabel
 from .light_facts import ABILITIES, MAGIC_AREAS, area_of, is_group, light_facts
 from .light_groups import STANDING_KEYS, GroupError, create_custom, delete_custom, read_groups, set_standing, update_custom
 from .painters.area import tracker_parts
+from .playlists import BUILTIN_TITLES, builtin_playlists
 from .preview import preview
+from .simulate import simulate
 from .state import layer_of
 from .state.jobs import remembered
 from .state.slots import BOUND, BOUND_KEYS, KEEPS, LUX_THRESHOLD, NUMBER_RANGES, SEASON, Slot
 from .state_services import inputs
 from .steps import Run
+from .sun_curve import SunCurve
 
 PREFIX = f"{DOMAIN}/catalogue"
 WLED_PLATFORM = "wled"
@@ -91,6 +98,8 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_areas_pick,
         ws_areas_season,
         ws_areas_suggest,
+        ws_playlists_simulate,
+        ws_playlists_play,
     ):
         websocket_api.async_register_command(hass, handler)
 
@@ -112,6 +121,7 @@ def ws_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
             "defaults_help": defaults_help(),
             "areas_help": areas_help(),
             "scene_sources": [{"value": v, "title": t} for v, t in SCENE_SOURCES],
+            "playlist_builtins": playlist_builtins(store.catalogue),
         }
     connection.send_result(msg["id"], result)
 
@@ -714,6 +724,69 @@ def ws_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
     connection.send_result(msg["id"], preview(hass, store.catalogue, msg["mood"], msg["scene"], msg.get("area"), msg.get("entity_ids")))
 
 
+# --- Playlists -----------------------------------------------------------------------
+
+
+def playlist_builtins(catalogue: Catalogue) -> dict[str, dict[str, Any]]:
+    """The randomizer's own modes written as playlists, for the panel to show and copy."""
+    return {mode: {"title": BUILTIN_TITLES[mode], "record": p.to_dict()} for mode, p in builtin_playlists(catalogue).items()}
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/playlists/simulate",
+        probatio.Required("record"): dict,
+        probatio.Optional("date"): cv.date,
+        probatio.Optional("minute"): probatio.All(int, probatio.Range(min=0, max=1439)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_playlists_simulate(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """What a playlist record, saved or not, plays over a day and a year, and every scene's chance at one moment.
+
+    Without a date and a minute the moment is now, with the live sun sensor
+    and season switches. Either one alone takes the other from now.
+    """
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        playlist = Playlist.from_dict(msg["record"], "playlist")
+    except CatalogueError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    when, live = dt_util.now(), None
+    if "date" not in msg and "minute" not in msg:
+        if store.catalogue.defaults.area_state is not None:
+            live = moment_now(Run(hass, connection.context(msg), store.catalogue))
+    else:
+        minute = msg.get("minute", when.hour * 60 + when.minute)
+        when = datetime.combine(msg.get("date", when.date()), time(minute // 60, minute % 60), when.tzinfo)
+    curve = SunCurve(hass.config.latitude, hass.config.longitude, hass.config.elevation)
+    result = await hass.async_add_executor_job(partial(simulate, store.catalogue, playlist, curve, dt_util.get_default_time_zone(), when, now=live))
+    connection.send_result(msg["id"], {**result, "live": live is not None})
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/playlists/play", probatio.Required("playlist"): str, probatio.Required("area"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_playlists_play(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Shuffle one lighting area from a saved playlist, as `randomize_area_scene` does."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    area = store.catalogue.areas.get(msg["area"])
+    if area is None:
+        connection.send_error(msg["id"], ERR_INVALID, "Unknown area")
+        return
+    data = {"area_name": area.ha_areas[0], "playlist": msg["playlist"]}
+    try:
+        await calls.async_call(hass, DOMAIN, "randomize_area_scene", data, parent=connection.context(msg))
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    connection.send_result(msg["id"])
+
+
 # --- Scene images --------------------------------------------------------------------
 
 
@@ -721,13 +794,13 @@ def ws_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_images_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Per scene: whether it has a photo, what it serves and its revision. Also the sizes and styles."""
+    """Per scene: whether it has a photo, its art type and its revision. Also the sizes, variants and art types."""
     if (store := _store(hass, connection, msg)) is None:
         return
     images = await hass.async_add_executor_job(list_images, image_root(hass), store.catalogue)
     connection.send_result(
         msg["id"],
-        {"images": images, "sizes": {k: list(v) for k, v in SIZES.items()}, "styles": list(STYLES), "modes": list(IMAGE_MODES)},
+        {"images": images, "sizes": {k: list(v) for k, v in SIZES.items()}, "variants": list(VARIANTS), "types": list(TYPES), "mood_types": MOOD_TYPES, "default_type": DEFAULT_TYPE},
     )
 
 
@@ -735,7 +808,7 @@ async def ws_images_list(hass: HomeAssistant, connection: websocket_api.ActiveCo
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_images_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Remove a scene's photo. The scene then serves wave art."""
+    """Remove a scene's photo. The scene then serves abstract art."""
     if _store(hass, connection, msg) is None:
         return
     removed = await hass.async_add_executor_job(delete_photo, image_root(hass), msg["scene"])
@@ -775,15 +848,16 @@ _RGB = probatio.All([probatio.All(int, probatio.Range(min=0, max=255))], probati
         probatio.Required("scene"): str,
         probatio.Optional("rgb"): probatio.All([_RGB], probatio.Length(max=32)),
         probatio.Optional("size", default="thumb"): probatio.In(SIZES),
+        probatio.Optional("types"): [probatio.In(TYPES)],
     }
 )
 @websocket_api.require_admin
 @callback
 def ws_images_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Wave art for a scene in every style, as SVG text. `rgb` draws an unsaved palette."""
+    """Abstract art for a scene as SVG text: its mood's type, or each of `types`. `rgb` draws an unsaved palette."""
     if (store := _store(hass, connection, msg)) is None:
         return
-    plan = plan_for(store.catalogue, msg["scene"]) or ImagePlan(msg["scene"], IMAGE_WAVES, STYLES[0], (0.5, 0.5), ())
+    plan = plan_for(store.catalogue, msg["scene"]) or ImagePlan(msg["scene"], DEFAULT_TYPE, (0.5, 0.5), ())
     if msg.get("rgb"):
         plan = replace(plan, palette=tuple(tuple(c) for c in msg["rgb"]))
-    connection.send_result(msg["id"], {"svg": {style: wave_svg(plan, msg["size"], style) for style in STYLES}})
+    connection.send_result(msg["id"], {"svg": {kind: art_svg(plan, NAMED[msg["size"]], kind) for kind in msg.get("types") or [plan.type]}})

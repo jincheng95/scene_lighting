@@ -10,7 +10,6 @@ Controls:
 
 - `switch`, `number`, `text`: one value
 - `select`: one of `options` [{value, title}]
-- `wave_style`: one of `options`, each shown as wave art
 - `entity`: one entity id; `template`: an entity id with a placeholder
 - `lines`: a list of strings, one per line
 - `map`: key to value rows; `value` says `text` or `number`
@@ -25,9 +24,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from ..art import STYLES
 from ..const import BACKEND_ENTITIES, BACKEND_HELPERS, BACKEND_MIRROR
-from .schema import IMAGE_AUTO, IMAGE_PHOTO, IMAGE_WAVES, LutSettings, PanelSettings, SleepSettings, StateSettings
+from .schema import LutSettings, SleepSettings, StateSettings
 
 
 def _f(path: str, control: str, label: str, help_text: str, **extra: Any) -> dict[str, Any]:
@@ -364,35 +362,6 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             ),
         ],
     },
-    "panel": {
-        "title": "Panel",
-        "summary": "How scene images are chosen, in this panel and at /api/scene_lighting/image/. No paint reads it.",
-        "sections": [
-            _section(
-                "Scene images",
-                [
-                    _f(
-                        "image_mode",
-                        "select",
-                        "Image",
-                        "What a scene shows when its own image setting is House default. A scene without a photo shows wave art in every mode.",
-                        options=[
-                            {"value": IMAGE_AUTO, "title": "Photo when there is one, else waves"},
-                            {"value": IMAGE_PHOTO, "title": "Photo"},
-                            {"value": IMAGE_WAVES, "title": "Waves"},
-                        ],
-                    ),
-                    _f(
-                        "wave_style",
-                        "wave_style",
-                        "Wave style",
-                        "The wave art drawn from a scene's palette when the scene picks no style of its own.",
-                        options=[{"value": s, "title": s.capitalize()} for s in STYLES],
-                    ),
-                ],
-            ),
-        ],
-    },
     "state": {
         "title": "Area state",
         "summary": "Where each lighting area keeps its mood, scene, overrides and state, and how long overrides last.",
@@ -472,7 +441,7 @@ AREAS_HELP: dict[str, Any] = {
 # A record the panel can start from when the catalogue lacks it. The others
 # have required house facts, so the panel offers a JSON box instead.
 
-_BLANKS = {"lut": LutSettings, "sleep": SleepSettings, "panel": PanelSettings, "state": StateSettings}
+_BLANKS = {"lut": LutSettings, "sleep": SleepSettings, "state": StateSettings}
 
 
 def areas_help() -> dict[str, Any]:

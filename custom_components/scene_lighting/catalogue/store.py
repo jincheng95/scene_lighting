@@ -19,8 +19,8 @@ from typing import Any
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
-from ..const import SECTION_AREAS, SECTION_DEFAULTS, SECTION_SCENES, SECTIONS, STORAGE_KEY, STORAGE_MINOR_VERSION, STORAGE_VERSION
-from .schema import DEFAULT_RECORD_TYPES, Catalogue, CatalogueError, Defaults, check_areas, computed_scenes, parse_record
+from ..const import SECTION_AREAS, SECTION_DEFAULTS, SECTION_PLAYLISTS, SECTION_SCENES, SECTIONS, STORAGE_KEY, STORAGE_MINOR_VERSION, STORAGE_VERSION
+from .schema import DEFAULT_RECORD_TYPES, Catalogue, CatalogueError, Defaults, Playlist, check_areas, computed_scenes, parse_record
 from .yaml_io import diff, export_files, merge, parse_files, validate_sections
 
 
@@ -101,6 +101,8 @@ class CatalogueStore:
             getattr(catalogue, section)[key] = record
         if section == SECTION_AREAS:
             check_areas(catalogue.areas)
+        if section == SECTION_PLAYLISTS:
+            catalogue.playlists = _claim_modes(catalogue.playlists, key)
         await self._async_commit(catalogue)
         return record.to_dict()
 
@@ -140,7 +142,7 @@ class CatalogueStore:
         """Rename a scene everywhere the catalogue names it.
 
         The record keeps its place; mood lists, `<Mood> / <Scene>` role keys,
-        the randomizer's perceived-brightness entry, the bounds rows and the
+        playlist entries, the randomizer's perceived-brightness entry, the bounds rows and the
         Muted rules follow the new name.
         """
         self.check_rename(old, new)
@@ -151,6 +153,10 @@ class CatalogueStore:
         }
         suffix = f" / {old}"
         catalogue.wled_roles = {(k[: -len(suffix)] + f" / {new}" if k.endswith(suffix) else k): v for k, v in catalogue.wled_roles.items()}
+        catalogue.playlists = {
+            k: dataclasses.replace(p, scenes={(e[: -len(suffix)] + f" / {new}" if e.endswith(suffix) else e): v for e, v in p.scenes.items()})
+            for k, p in catalogue.playlists.items()
+        }
         state = catalogue.defaults.area_state
         if state is not None and old in state.randomizer["pn"]:
             pn = {new if k == old else k: v for k, v in state.randomizer["pn"].items()}
@@ -213,4 +219,14 @@ def _copy(catalogue: Catalogue) -> Catalogue:
         wled_roles=dict(catalogue.wled_roles),
         defaults=dataclasses.replace(catalogue.defaults),
         areas=dict(catalogue.areas),
+        playlists=dict(catalogue.playlists),
     )
+
+
+def _claim_modes(playlists: dict[str, Playlist], owner: str) -> dict[str, Playlist]:
+    """The playlists with the owner's randomizer modes taken from every other one."""
+    taken = playlists[owner].modes
+    return {
+        k: p if k == owner or not set(p.modes) & set(taken) else dataclasses.replace(p, modes=[m for m in p.modes if m not in taken])
+        for k, p in playlists.items()
+    }

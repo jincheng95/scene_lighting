@@ -1,33 +1,26 @@
-// The scene editor's Image section: the served hero, the image mode and wave
-// style, photo upload and removal, and the focal point.
+// The scene editor's Image section: the served photo and the abstract art,
+// photo upload and removal, and the focal point.
 //
-// The mode, style and focal point are part of the scene draft and save with
-// it. Upload and removal act at once. Wave previews come from the
-// `images/preview` command and follow unsaved palette edits.
+// The focal point is part of the scene draft and saves with it. Upload and
+// removal act at once. The art follows unsaved palette edits.
 
-import { button } from "../lib/controls.js";
+import { button, linkChip } from "../lib/controls.js";
 import { debounce, field, h, replace } from "../lib/dom.js";
 import {
-  SCENE_MODE_CHOICES,
-  STYLES,
   UPLOAD_TYPES,
-  effectiveMode,
-  effectiveStyle,
   focalFromPercent,
   focalFromPoint,
   focalLabel,
   focalOf,
   focalPercent,
   markerPosition,
+  moodType,
   nudgeFocal,
   objectPosition,
-  servesPhoto,
-  styleTitle,
   svgDataUrl,
+  typeTitle,
   uploadProblem,
 } from "../lib/images.js";
-
-const HOUSE_MODE_TEXT = { auto: "photo when there is one, else waves", photo: "photo when there is one, else waves", waves: "waves" };
 
 export class ImageCard {
   // `host` is the scene editor: name, draft, isNew, data, images, ctx, changed() and reloadImages().
@@ -35,7 +28,7 @@ export class ImageCard {
   constructor(host) {
     this.host = host;
     this.el = h("div", { class: "card image-card" });
-    this.art = { key: null, thumb: {}, hero: {} };
+    this.art = { key: null, url: "" };
     this.refreshArt = debounce(() => this.loadArt(), 250);
     this.uploading = false;
     this.error = "";
@@ -43,10 +36,6 @@ export class ImageCard {
 
   get draft() {
     return this.host.draft;
-  }
-
-  get panel() {
-    return this.host.data.defaults?.panel;
   }
 
   get info() {
@@ -63,106 +52,63 @@ export class ImageCard {
     this.host.changed();
   }
 
-  artKey() {
-    return JSON.stringify([this.host.name || "New scene", this.draft.rgb || []]);
+  // The mood the scene is in decides the type.
+
+  get mood() {
+    const moods = this.host.data.moods || {};
+    return Object.keys(moods).find((m) => (moods[m].scenes || []).includes(this.host.name)) || this.host.mood || "";
   }
 
-  // Wave previews for the draft palette, fetched once per scene and palette.
+  get type() {
+    return moodType(this.mood, this.host.data.moods?.[this.mood], this.host.images);
+  }
+
+  // Art for the draft palette, fetched once per scene, type and palette.
 
   async loadArt() {
     const rgb = this.draft.rgb || [];
     const name = this.host.name || "New scene";
-    const key = this.artKey();
-    if (key === this.art.key) return;
+    const type = this.type;
+    const key = JSON.stringify([name, type, rgb]);
+    if (key === this.art.key || !type) return;
     try {
-      const [thumb, hero] = await Promise.all([this.host.ctx.api.previewArt(name, rgb, "thumb"), this.host.ctx.api.previewArt(name, rgb, "hero")]);
-      const urls = (svg) => Object.fromEntries(Object.entries(svg).map(([style, text]) => [style, svgDataUrl(text)]));
-      this.art = { key, thumb: urls(thumb.svg), hero: urls(hero.svg) };
+      this.art = { key, url: svgDataUrl(await this.host.ctx.api.previewArt(name, type, rgb, "hero")) };
     } catch {
       return;
     }
-    this.paintArt();
+    for (const img of this.el.querySelectorAll("img[data-art]")) img.src = this.art.url;
   }
 
-  // Set every wave image from the cache, without touching layout.
+  // The photo cropped at the draft focal point, the same crop the server makes.
 
-  paintArt() {
-    if (this.art.key !== this.artKey()) return;
-    for (const img of this.el.querySelectorAll("img[data-art]")) {
-      const [size, which] = img.dataset.art.split(":");
-      const style = which === "house" ? effectiveStyle({}, this.panel) : which === "effective" ? effectiveStyle(this.image(), this.panel) : which;
-      const url = this.art[size][style];
-      if (url && img.getAttribute("src") !== url) img.src = url;
-    }
-  }
-
-  // The hero shows what the scene serves: the photo cropped at the draft
-  // focal point, the same crop the server makes, or the wave art.
-
-  preview(size) {
-    const info = this.info;
-    const box = h("span", { class: size === "hero" ? "hero-box" : "thumb crop", "aria-hidden": "true" });
-    if (servesPhoto(this.image(), this.panel, info?.photo)) {
-      const img = h("img", { src: this.host.ctx.api.imageUrl("full", this.host.name, info.revision), alt: "", decoding: "async", "data-crop": "" });
-      img.style.objectPosition = objectPosition(focalOf(this.image()));
-      box.append(img);
-    } else {
-      box.append(h("img", { alt: "", decoding: "async", "data-art": `${size}:effective` }));
-    }
-    return box;
+  crop(cls) {
+    const img = h("img", { src: this.host.ctx.api.imageUrl("full", this.host.name, this.info.revision), alt: "", decoding: "async", "data-crop": "" });
+    img.style.objectPosition = objectPosition(focalOf(this.image()));
+    return h("span", { class: cls, "aria-hidden": "true" }, img);
   }
 
   render() {
-    const img = this.image();
-    const info = this.info;
-    const house = this.panel || {};
-    const mode = h(
-      "select",
-      {
-        "aria-label": "Image",
-        onchange: (ev) => {
-          this.setImage({ mode: ev.target.value });
-          this.render();
-        },
-      },
-      SCENE_MODE_CHOICES.map((c) =>
-        h("option", { value: c.value, selected: (img.mode || "auto") === c.value }, c.value === "auto" ? `${c.title} (${HOUSE_MODE_TEXT[house.image_mode || "auto"]})` : c.title),
-      ),
-    );
-    const tiles = h(
-      "div",
-      { class: "style-tiles", role: "group", "aria-label": "Wave style" },
-      ["", ...STYLES].map((style) =>
-        h(
-          "button",
-          {
-            type: "button",
-            class: "style-tile",
-            "aria-pressed": String((img.style || "") === style),
-            onclick: () => {
-              this.setImage({ style });
-              this.render();
-            },
-          },
-          h("span", { class: "thumb" }, h("img", { alt: "", decoding: "async", "data-art": `thumb:${style || "house"}` })),
-          h("span", null, style ? styleTitle(style) : `House (${styleTitle(effectiveStyle({}, house))})`),
-        ),
-      ),
-    );
+    const photo = this.info?.photo;
+    const art = h("span", { class: photo ? "thumb crop" : "hero-box", "aria-hidden": "true" }, h("img", { alt: "", decoding: "async", "data-art": "", src: this.art.url || null }));
+    const labelled = (el, text) => h("span", { class: "image-preview" }, el, h("span", { class: "help" }, text));
+    const type = this.type ? typeTitle(this.type) : "";
     replace(
       this.el,
       h("h2", null, "Image"),
-      h("div", { class: "row image-previews" }, this.preview("hero"), this.preview("thumb")),
       h(
-        "p",
-        { class: "muted" },
-        servesPhoto(img, house, info?.photo) ? "Serves the photo, cropped at the focal point." : info?.photo ? "Serves wave art; the photo stays stored." : "Serves wave art drawn from the palette.",
+        "div",
+        { class: "row image-previews" },
+        photo ? [labelled(this.crop("hero-box"), "Banner"), labelled(this.crop("thumb crop"), "Thumbnail")] : null,
+        labelled(art, photo ? "Abstract" : "Abstract, shown until the scene has a photo"),
       ),
-      field("Image", mode, effectiveMode(img, house) === "waves" ? null : "A scene without a photo shows wave art in every mode."),
-      h("div", { class: "field" }, h("span", { class: "field-label" }, "Wave style"), tiles, h("span", { class: "help" }, "Drawn from the palette above. Unsaved colours show here at once.")),
+      h(
+        "div",
+        { class: "row" },
+        h("span", { class: "muted" }, this.mood ? `The ${this.mood} mood draws its abstract art as ${type}.` : `A scene in no mood draws its abstract art as ${type}.`),
+        this.mood ? linkChip("Moods", () => this.host.ctx.open("house", { mood: this.mood })) : null,
+      ),
       this.photoSection(),
     );
-    this.paintArt();
     this.refreshArt();
   }
 
@@ -262,7 +208,7 @@ export class ImageCard {
   }
 
   async remove() {
-    if (!window.confirm(`Remove the photo of ${this.host.name}? The scene shows wave art instead.`)) return;
+    if (!window.confirm(`Remove the photo of ${this.host.name}? The scene shows abstract art instead.`)) return;
     try {
       await this.host.ctx.api.deleteImage(this.host.name);
     } catch (err) {

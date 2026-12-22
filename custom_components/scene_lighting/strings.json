@@ -30,6 +30,12 @@
     },
     "not_a_helper": {
       "message": "{entity_id} is not a helper the state layer can write."
+    },
+    "unknown_playlist": {
+      "message": "No playlist named {playlist}"
+    },
+    "empty_playlist": {
+      "message": "Playlist {playlist} has nothing to play at this time of day and year"
     }
   },
   "issues": {
@@ -365,7 +371,7 @@
         },
         "mode": {
           "name": "Mode",
-          "description": "within_mood, any_mood, any_non_adaptive, colorful or time_fit"
+          "description": "within_mood, any_mood, any_non_adaptive, colorful or time_fit. Not needed with a playlist"
         },
         "mood": {
           "name": "Mood",
@@ -382,6 +388,10 @@
         "min_pool": {
           "name": "Minimum pool",
           "description": "time_fit widens until this many scenes fit"
+        },
+        "playlist": {
+          "name": "Playlist",
+          "description": "Name of a playlist to pick from. It replaces the mode, the brightness settings and the mood"
         }
       }
     },
@@ -438,6 +448,10 @@
         "min_pool": {
           "name": "Minimum pool",
           "description": "time_fit widens until this many scenes fit"
+        },
+        "playlist": {
+          "name": "Playlist",
+          "description": "Name of a playlist to pick from. It replaces the mode, the brightness settings and the mood"
         }
       }
     },

@@ -7,7 +7,7 @@ hash of the exact name, so no caller string ever becomes a path.
 Everything here that touches the disk or Pillow blocks, so callers run it in
 the executor. The plan and match functions are pure. Pillow loads only
 inside the functions that use it; without it they raise `ImportError` and
-wave art still serves.
+abstract art still serves.
 
 Derived files are made when a photo arrives or its crop changes, one render
 at a time behind `RENDER_LOCK`. Writes go through a unique temporary file,
@@ -16,7 +16,7 @@ so two writers never share one.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 import hashlib
 from io import BytesIO
@@ -28,8 +28,9 @@ import tempfile
 import threading
 import unicodedata
 
-from .art import ART_VERSION, DEFAULT_KELVIN, kelvin_palette, render
-from .catalogue.schema import IMAGE_AUTO, IMAGE_WAVES, Catalogue, ImageSetting, PanelSettings, computed_scenes
+from .art import ART_VERSION, DEFAULT_KELVIN, DEFAULT_TYPE, MOOD_TYPES, TYPES, kelvin_palette, render
+from .catalogue.schema import Catalogue, ImageSetting, computed_scenes
+from .const import MOOD_ADAPTIVE
 
 # Served sizes. `thumb` is the panel's 262 x 174 tile at 2x; `hero` is a 16:9
 # banner; `full` is the whole photo scaled to fit FULL_EDGE, for the focal picker.
@@ -37,7 +38,6 @@ from .catalogue.schema import IMAGE_AUTO, IMAGE_WAVES, Catalogue, ImageSetting, 
 SIZES: dict[str, tuple[int, int]] = {"thumb": (524, 348), "hero": (1600, 900)}
 FULL = "full"
 FULL_EDGE = 1600
-SIZE_NAMES = (*SIZES, FULL)
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_PIXELS = 50_000_000
@@ -48,6 +48,12 @@ CACHE = "cache"
 PHOTO_EXTS = (".jpg", ".png")
 JPEG_QUALITY = 95
 WEBP_QUALITY = 82
+
+# Photo files in sizes of a URL's own choosing stay on disk up to this count and
+# this many bytes. The oldest go first.
+
+CUSTOM_LIMIT = 300
+CUSTOM_BYTES = 100 * 1024 * 1024
 
 # Folder import: full-size files rank by extension; `thumbnail*` folders come last.
 
@@ -65,22 +71,101 @@ class ImageRejected(ValueError):
         self.code = code
 
 
+# --- Requests ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Size:
+    """One served size. `fit` keeps the whole photo inside the box; otherwise the photo is cropped to fill it."""
+
+    label: str
+    width: int
+    height: int
+    fit: bool = False
+
+
+NAMED: dict[str, Size] = {
+    **{name: Size(name, *wh) for name, wh in SIZES.items()},
+    FULL: Size(FULL, FULL_EDGE, FULL_EDGE, fit=True),
+}
+SIZE_NAMES = tuple(NAMED)
+DEFAULT_SIZE = "hero"
+
+PHOTO = "photo"
+ABSTRACT = "abstract"
+VARIANTS = (PHOTO, ABSTRACT)
+
+# Limits on a size a URL can ask for, because the view needs no token.
+
+MIN_EDGE = 16
+MAX_EDGE = 2400
+MAX_ASPECT = 5
+_WXH = re.compile(r"^(\d{1,5})x(\d{1,5})$", re.IGNORECASE)
+
+
+@dataclass(frozen=True, slots=True)
+class ImageRequest:
+    """What a URL asks for. `type` is "" for the mood's own art type."""
+
+    size: Size = NAMED[DEFAULT_SIZE]
+    variant: str = PHOTO
+    type: str = ""
+
+
+def _edge(text: str, name: str) -> int:
+    if not text.isdecimal() or not MIN_EDGE <= int(text) <= MAX_EDGE:
+        raise ValueError(f"{name} takes a whole number from {MIN_EDGE} to {MAX_EDGE}")
+    return int(text)
+
+
+def parse_request(named: str, query: Mapping[str, str]) -> ImageRequest:
+    """A URL's size name and query as a request. Raises ValueError with the reason for a bad value.
+
+    `size` takes a name or `WxH`. `width` or `height` alone keeps the shape of
+    the named size; with `full` it keeps the photo's own shape. Any other
+    query field, such as `v`, is ignored.
+    """
+    variant = query.get("variant", PHOTO)
+    if variant not in VARIANTS:
+        raise ValueError(f"variant takes {' or '.join(VARIANTS)}")
+    kind = query.get("type", "")
+    if kind and kind not in TYPES:
+        raise ValueError(f"type takes one of {', '.join(TYPES)}")
+    size, asked = NAMED[named], query.get("size", "")
+    width = height = 0
+    if asked in NAMED:
+        size = NAMED[asked]
+    elif asked:
+        if not (m := _WXH.match(asked)):
+            raise ValueError(f"size takes {', '.join(NAMED)} or a width and height such as 600x400")
+        width, height = _edge(m[1], "size"), _edge(m[2], "size")
+    if "width" in query:
+        width = _edge(query["width"], "width")
+    if "height" in query:
+        height = _edge(query["height"], "height")
+    if width or height:
+        if size.fit:
+            size = Size(f"fit{width}x{height}", width or MAX_EDGE, height or MAX_EDGE, fit=True)
+        else:
+            width = width or min(MAX_EDGE, max(MIN_EDGE, round(height * size.width / size.height)))
+            height = height or min(MAX_EDGE, max(MIN_EDGE, round(width * size.height / size.width)))
+            if max(width, height) > MAX_ASPECT * min(width, height):
+                raise ValueError(f"one side can be at most {MAX_ASPECT} times the other")
+            size = Size(f"{width}x{height}", width, height)
+    return ImageRequest(size, variant, kind)
+
+
 # --- What to serve ----------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class ImagePlan:
-    """The effective image setting of one scene."""
+    """What one scene's image is made of."""
 
     name: str
-    mode: str
-    style: str
+    type: str
     focal: tuple[float, float]
     palette: tuple[tuple[int, int, int], ...]
-
-    @property
-    def wants_photo(self) -> bool:
-        return self.mode != IMAGE_WAVES
 
 
 def known_scenes(catalogue: Catalogue) -> list[str]:
@@ -100,43 +185,57 @@ def kelvin_bounds(catalogue: Catalogue, name: str) -> tuple[int, int]:
     return lo, hi
 
 
+def mood_type(catalogue: Catalogue, scene: str) -> str:
+    """The art type of a scene: its mood's own, else the built-in type for a mood of that name.
+
+    A computed scene that no mood lists, such as Sleep, draws as Adaptive.
+    """
+    listed = (name for name, mood in catalogue.moods.items() if scene in mood.scenes)
+    name = next(listed, "" if scene in catalogue.scenes else MOOD_ADAPTIVE)
+    mood = catalogue.moods.get(name)
+    return (mood.art if mood else None) or MOOD_TYPES.get(name, DEFAULT_TYPE)
+
+
 def plan_for(catalogue: Catalogue, name: str) -> ImagePlan | None:
-    """The effective image setting of a scene, or None for a name the catalogue does not know."""
+    """What a scene's image is made of, or None for a name the catalogue does not know."""
     scene = catalogue.scenes.get(name)
     if scene is None and name not in computed_scenes(catalogue):
         return None
-    own = scene.image if scene is not None else ImageSetting()
-    house = catalogue.defaults.panel or PanelSettings()
-    rgb = scene.rgb if scene is not None else []
-    palette = rgb or kelvin_palette(*kelvin_bounds(catalogue, name))
+    palette = (scene.rgb if scene is not None else []) or kelvin_palette(*kelvin_bounds(catalogue, name))
     return ImagePlan(
         name=name,
-        mode=house.image_mode if own.mode == IMAGE_AUTO else own.mode,
-        style=own.style or house.wave_style,
-        focal=own.focal,
+        type=mood_type(catalogue, name),
+        focal=(scene.image if scene is not None else ImageSetting()).focal,
         palette=tuple(tuple(c) for c in palette),  # type: ignore[misc]
     )
 
 
-def revision(plan: ImagePlan, stamp: str | None) -> str:
-    """A short hash of everything the served image depends on.
-
-    `stamp` identifies the stored photo, or is None when there is none.
-    """
-    if stamp is not None and plan.wants_photo:
-        parts: list[object] = ["photo", stamp, list(plan.focal)]
-    else:
-        parts = ["waves", ART_VERSION, plan.name, plan.style, [list(c) for c in plan.palette]]
+def _hash(parts: list[object]) -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
 
 
-def kind(plan: ImagePlan, has_photo: bool) -> str:
-    return "photo" if has_photo and plan.wants_photo else "waves"
+def photo_revision(plan: ImagePlan, stamp: str) -> str:
+    """A short hash of what a served photo depends on. `stamp` identifies the stored file."""
+    return _hash([PHOTO, stamp, list(plan.focal)])
 
 
-def wave_svg(plan: ImagePlan, size: str, style: str | None = None) -> str:
-    width, height = SIZES.get(size, SIZES["hero"])
-    return render(plan.name, plan.palette, style or plan.style, width, height)
+def art_revision(plan: ImagePlan, kind: str = "") -> str:
+    return _hash([ABSTRACT, ART_VERSION, plan.name, kind or plan.type, [list(c) for c in plan.palette]])
+
+
+def revision(plan: ImagePlan, stamp: str | None) -> str:
+    """The scene's image revision, for `?v=`. It covers both variants, because one URL parameter serves any of them."""
+    return _hash([stamp, list(plan.focal), art_revision(plan)])
+
+
+def art_svg(plan: ImagePlan, size: Size, kind: str = "") -> str:
+    """Abstract art at a size. A `fit` size has no shape of its own, so it takes the banner's."""
+    width, height = size.width, size.height
+    if size.fit:
+        banner = NAMED[DEFAULT_SIZE]
+        scale = min(width / banner.width, height / banner.height)
+        width, height = round(banner.width * scale), round(banner.height * scale)
+    return render(plan.name, plan.palette, kind or plan.type, width, height)
 
 
 # --- Files ------------------------------------------------------------------------
@@ -264,17 +363,17 @@ def cover_box(src_w: int, src_h: int, dst_w: int, dst_h: int, focal: tuple[float
     return left, top, left + crop_w, top + crop_h
 
 
-def render_photo(src: Path, size: str, focal: tuple[float, float]) -> bytes:
+def render_photo(src: Path, size: Size, focal: tuple[float, float]) -> bytes:
     """A stored photo at one served size, as WebP."""
     from PIL import Image  # noqa: PLC0415
 
     with Image.open(src) as img:
-        if size == FULL:
-            img.draft(None, (FULL_EDGE, FULL_EDGE))
+        dst_w, dst_h = size.width, size.height
+        if size.fit:
+            img.draft(None, (dst_w, dst_h))
             out = img.copy()
-            out.thumbnail((FULL_EDGE, FULL_EDGE), Image.Resampling.LANCZOS)
+            out.thumbnail((dst_w, dst_h), Image.Resampling.LANCZOS)
         else:
-            dst_w, dst_h = SIZES[size]
             scale = max(dst_w / img.width, dst_h / img.height)
             img.draft(None, (int(img.width * scale) + 1, int(img.height * scale) + 1))
             box = cover_box(img.width, img.height, dst_w, dst_h, focal)
@@ -290,56 +389,74 @@ def render_photo(src: Path, size: str, focal: tuple[float, float]) -> bytes:
 
 
 Served = tuple[bytes, str, str]
+_CUSTOM = re.compile(r"-(?:fit)?\d+x\d+-[0-9a-f]+\.webp$")
 
 
-def _derived(root: Path, plan: ImagePlan, src: Path, size: str) -> tuple[Path, str]:
-    rev = revision(plan, photo_stamp(src))
-    return root / CACHE / f"{file_stem(plan.name)}-{size}-{rev}.webp", rev
+def _derived(root: Path, plan: ImagePlan, src: Path, size: Size) -> tuple[Path, str]:
+    rev = photo_revision(plan, photo_stamp(src))
+    return root / CACHE / f"{file_stem(plan.name)}-{size.label}-{rev}.webp", rev
 
 
-def read_image(root: Path, plan: ImagePlan, size: str) -> Served | None:
+def _art(plan: ImagePlan, want: ImageRequest) -> Served:
+    return art_svg(plan, want.size, want.type).encode(), "image/svg+xml", art_revision(plan, want.type)
+
+
+def read_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served | None:
     """Body, content type and revision of what is ready to serve, or None when a derived photo is missing.
 
-    Wave art is drawn here; a photo is only read, never rendered.
+    Art is drawn here, also for a photo the scene does not have. A photo is
+    only read, never rendered.
     """
-    src = find_photo(root, plan.name) if plan.wants_photo else None
+    src = find_photo(root, plan.name) if want.variant == PHOTO else None
     if src is None:
-        return wave_svg(plan, size).encode(), "image/svg+xml", revision(plan, None)
-    cached, rev = _derived(root, plan, src, size)
+        return _art(plan, want)
+    cached, rev = _derived(root, plan, src, want.size)
     try:
         return cached.read_bytes(), "image/webp", rev
     except FileNotFoundError:
         return None
 
 
-def render_image(root: Path, plan: ImagePlan, size: str) -> Served:
+def render_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
     """Make one derived photo, unless another render made it first. One render runs at a time."""
     with RENDER_LOCK:
-        if (ready := read_image(root, plan, size)) is not None:
+        if (ready := read_image(root, plan, want)) is not None:
             return ready
         src = find_photo(root, plan.name)
         if src is None:
-            return wave_svg(plan, size).encode(), "image/svg+xml", revision(plan, None)
-        cached, rev = _derived(root, plan, src, size)
-        data = render_photo(src, size, plan.focal)
-        stem = file_stem(plan.name)
-        for old in (root / CACHE).glob(f"{stem}-{size}-*.webp"):
+            return _art(plan, want)
+        cached, rev = _derived(root, plan, src, want.size)
+        data = render_photo(src, want.size, plan.focal)
+        for old in (root / CACHE).glob(f"{file_stem(plan.name)}-{want.size.label}-*.webp"):
             if old != cached:
                 old.unlink(missing_ok=True)
         _write(cached, data)
+        if want.size.label not in NAMED:
+            _trim_custom(root)
         return data, "image/webp", rev
 
 
-def load_image(root: Path, plan: ImagePlan, size: str) -> Served:
-    """What to serve for one size, rendering a missing derived photo."""
-    return read_image(root, plan, size) or render_image(root, plan, size)
+def _trim_custom(root: Path) -> None:
+    """Drop the oldest files of custom sizes past the limits. The newest always stays."""
+    with os.scandir(root / CACHE) as entries:
+        files = sorted(((e.stat().st_mtime_ns, e.stat().st_size, e.path) for e in entries if _CUSTOM.search(e.name)), reverse=True)
+    total = 0
+    for i, (_, size, path) in enumerate(files):
+        total += size
+        if i and (i >= CUSTOM_LIMIT or total > CUSTOM_BYTES):
+            Path(path).unlink(missing_ok=True)
+
+
+def load_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
+    """What to serve for one request, rendering a missing derived photo."""
+    return read_image(root, plan, want) or render_image(root, plan, want)
 
 
 def render_sizes(root: Path, plan: ImagePlan) -> None:
-    """Make every derived size of a scene's photo that is not made yet. Wave art needs none."""
-    if plan.wants_photo and find_photo(root, plan.name) is not None:
-        for size in SIZE_NAMES:
-            render_image(root, plan, size)
+    """Make every named size of a scene's photo that is not made yet. Art needs none."""
+    if find_photo(root, plan.name) is not None:
+        for size in NAMED.values():
+            render_image(root, plan, ImageRequest(size))
 
 
 def save_photo(root: Path, plan: ImagePlan, data: bytes) -> str:
@@ -353,13 +470,13 @@ def save_photo(root: Path, plan: ImagePlan, data: bytes) -> str:
 
 
 def list_images(root: Path, catalogue: Catalogue) -> dict[str, dict[str, object]]:
-    """Per known scene: whether it has a photo, what it serves and its revision."""
+    """Per known scene: whether it has a photo, its art type and its revision."""
     stamps = photo_stamps(root)
     out = {}
     for name in known_scenes(catalogue):
         plan = plan_for(catalogue, name)
         stamp = stamps.get(file_stem(name))
-        out[name] = {"photo": stamp is not None, "kind": kind(plan, stamp is not None), "revision": revision(plan, stamp)}  # type: ignore[arg-type]
+        out[name] = {"photo": stamp is not None, "type": plan.type, "revision": revision(plan, stamp)}  # type: ignore[arg-type]
     return out
 
 

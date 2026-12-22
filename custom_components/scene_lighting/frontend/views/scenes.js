@@ -12,6 +12,7 @@ import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
 import { icon, moodIcon, svgPath } from "../lib/icons.js";
 import { loadPref, savePref } from "../lib/prefs.js";
+import { VARIANTS } from "../lib/images.js";
 import { rgbToHex } from "../lib/scene.js";
 import { UNLISTED, computedTitle, isShowing, sceneGroups, tileTitle } from "../lib/scenes.js";
 
@@ -29,12 +30,15 @@ export class ScenesView {
     this.mood = "";
     this.source = "";
     this.target = loadPref(TARGET_KEY, "");
-    this.visible = { images: true, palettes: true, ...loadPref(SHOW_KEY, {}) };
+    this.visible = { images: true, palettes: true, abstract: false, ...loadPref(SHOW_KEY, {}) };
     this.folds = new Folds("scenes");
     this.tiles = [];
+    this.found = "";
   }
 
-  async show() {
+  // `scene` and `mood` bring one scene's tile into view, whatever the filters were.
+
+  async show({ scene = "", mood = "" } = {}) {
     if (!this.data) replace(this.el, h("div", { class: "loading" }, "Loading catalogue…"));
     try {
       this.data = await this.ctx.catalogue();
@@ -44,7 +48,13 @@ export class ScenesView {
     }
     [this.images, this.state] = await Promise.all([this.ctx.images().catch(() => null), this.ctx.api.areasState().catch(() => null)]);
     if (!(this.target in (this.data.areas || {}))) this.target = "";
+    this.found = scene;
+    if (scene) {
+      Object.assign(this, { query: "", mood: "", source: "" });
+      this.folds.reveal(mood || UNLISTED);
+    }
     this.render();
+    if (scene) this.listEl.querySelector(".scene-tile.found")?.scrollIntoView({ block: "center" });
   }
 
   get live() {
@@ -58,7 +68,8 @@ export class ScenesView {
   setVisible(part, on) {
     this.visible[part] = on;
     savePref(SHOW_KEY, this.visible);
-    this.listEl.classList.toggle(`hide-${part}`, !on);
+    if (part === "abstract") this.renderList();
+    else this.listEl.classList.toggle(`hide-${part}`, !on);
   }
 
   setTarget(key) {
@@ -130,6 +141,7 @@ export class ScenesView {
           { class: "row" },
           this.hintEl,
           toggleSwitch(this.visible.images, (on) => this.setVisible("images", on), "Images"),
+          toggleSwitch(this.visible.abstract, (on) => this.setVisible("abstract", on), "Abstract art"),
           toggleSwitch(this.visible.palettes, (on) => this.setVisible("palettes", on), "Palettes"),
           this.folds.controls(),
         ),
@@ -167,7 +179,7 @@ export class ScenesView {
 
   thumb(name) {
     const info = this.images?.images?.[name];
-    return sceneThumb(info ? this.ctx.api.imageUrl("thumb", name, info.revision) : "");
+    return sceneThumb(info ? this.ctx.api.imageUrl("thumb", name, info.revision, this.visible.abstract ? { variant: VARIANTS.ABSTRACT } : {}) : "");
   }
 
   // One tile: the main button, and a pencil beside it while taps apply.
@@ -193,7 +205,7 @@ export class ScenesView {
       !scene && !group.computed ? h("span", { class: "chip error" }, "missing") : null,
     );
     const pencil = applies ? h("button", { class: "icon-button tile-edit", type: "button", "aria-label": `Edit ${name}`, onclick: edit }, svgPath(PENCIL)) : null;
-    const el = h("li", { class: "scene-tile" }, main, pencil);
+    const el = h("li", { class: name === this.found ? "scene-tile found" : "scene-tile" }, main, pencil);
     if (applies) this.tiles.push({ el, main, mood, name });
     return el;
   }

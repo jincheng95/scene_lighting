@@ -1,14 +1,18 @@
 """HTTP views for scene images: the public image URL and the admin upload.
 
-`GET /api/scene_lighting/image/{size}/{scene}` needs no token, because a
-dashboard `<img>` cannot send one. It serves decorative pictures only, the
+`GET /api/scene_lighting/image/{scene}` serves the photo, or abstract art for
+a scene without one. The query picks the size and look, as in
+`?size=600x400`, `?width=600` or `?variant=abstract&type=wave`. The older
+form `/image/{size}/{scene}` names a size in the path and takes the same query.
+
+The view needs no token, because a dashboard `<img>` cannot send one. It serves decorative pictures only, the
 same exposure as `/local/`. The scene name is a catalogue key; it never
 reaches the file system.
 
 The GET reads files the upload, the folder import, a rename or a crop edit
 made already. A derived file that is missing renders once: requests for the
 same file share one render, and one render runs at a time. Without Pillow a
-photo answers 503; wave art still serves.
+photo answers 503; abstract art still serves.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from homeassistant.core import HomeAssistant, callback
 
 from .catalogue import CatalogueStore
 from .const import DOMAIN
-from .images import MAX_UPLOAD_BYTES, SIZE_NAMES, ImagePlan, ImageRejected, Served, plan_for, read_image, render_image, render_sizes, save_photo
+from .images import DEFAULT_SIZE, MAX_UPLOAD_BYTES, SIZE_NAMES, ImagePlan, ImageRejected, ImageRequest, Served, parse_request, plan_for, read_image, render_image, render_sizes, save_photo
 from .tasks import spawn
 
 IMAGE_URL = f"/api/{DOMAIN}/image"
@@ -38,6 +42,12 @@ CACHE_PLAIN = "public, max-age=300"
 
 NO_PILLOW = "Pillow is not installed, so photos cannot be served or stored"
 DATA_RENDERS = f"{DOMAIN}_renders"
+
+# Renders that may wait at once, and how many of them in custom sizes. The view
+# needs no token, so the queue is bounded.
+
+MAX_WAITING = 256
+MAX_WAITING_CUSTOM = 32
 
 
 def image_root(hass: HomeAssistant) -> Path:
@@ -53,6 +63,11 @@ def loaded_store(hass: HomeAssistant) -> CatalogueStore | None:
 def async_setup_image_views(hass: HomeAssistant) -> None:
     hass.http.register_view(SceneImageView())
     hass.http.register_view(SceneImageUploadView())
+    hass.http.register_view(ScenePlainImageView())
+
+
+class TooBusy(Exception):
+    """Too many renders wait already."""
 
 
 class Renders:
@@ -62,19 +77,23 @@ class Renders:
     """
 
     def __init__(self) -> None:
-        self.flights: dict[tuple[ImagePlan, str], asyncio.Task[Served]] = {}
+        self.flights: dict[tuple[ImagePlan, ImageRequest], asyncio.Task[Served]] = {}
         self.gate = asyncio.Semaphore(1)
 
-    async def get(self, hass: HomeAssistant, root: Path, plan: ImagePlan, size: str) -> Served:
-        key = (plan, size)
+    async def get(self, hass: HomeAssistant, root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
+        key = (plan, want)
         if (flight := self.flights.get(key)) is None:
-            flight = self.flights[key] = hass.async_create_background_task(self._render(hass, root, plan, size), f"{DOMAIN} image render")
+            custom = want.size.label not in SIZE_NAMES
+            waiting = sum(1 for _, w in self.flights if not custom or w.size.label not in SIZE_NAMES)
+            if waiting >= (MAX_WAITING_CUSTOM if custom else MAX_WAITING):
+                raise TooBusy
+            flight = self.flights[key] = hass.async_create_background_task(self._render(hass, root, plan, want), f"{DOMAIN} image render")
             flight.add_done_callback(lambda _done: self.flights.pop(key, None))
         return await asyncio.shield(flight)
 
-    async def _render(self, hass: HomeAssistant, root: Path, plan: ImagePlan, size: str) -> Served:
+    async def _render(self, hass: HomeAssistant, root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
         async with self.gate:
-            return await hass.async_add_executor_job(render_image, root, plan, size)
+            return await hass.async_add_executor_job(render_image, root, plan, want)
 
 
 def renders(hass: HomeAssistant) -> Renders:
@@ -83,17 +102,17 @@ def renders(hass: HomeAssistant) -> Renders:
     return hass.data[DATA_RENDERS]
 
 
-async def async_serve(hass: HomeAssistant, plan: ImagePlan, size: str) -> Served:
-    """What to serve: a ready file, wave art, or a single-flight render of a missing file."""
+async def async_serve(hass: HomeAssistant, plan: ImagePlan, want: ImageRequest) -> Served:
+    """What to serve: a ready file, abstract art, or a single-flight render of a missing file."""
     root = image_root(hass)
-    if (ready := await hass.async_add_executor_job(read_image, root, plan, size)) is not None:
+    if (ready := await hass.async_add_executor_job(read_image, root, plan, want)) is not None:
         return ready
-    return await renders(hass).get(hass, root, plan, size)
+    return await renders(hass).get(hass, root, plan, want)
 
 
 @callback
 def prerender(hass: HomeAssistant, store: CatalogueStore, name: str) -> None:
-    """Make a scene's derived sizes in the background, after its crop, mode or name changed."""
+    """Make a scene's derived sizes in the background, after its crop or name changed."""
     plan = plan_for(store.catalogue, name)
     if plan is not None:
         spawn(hass, _prerender(hass, plan), f"prerender {name}")
@@ -106,28 +125,49 @@ async def _prerender(hass: HomeAssistant, plan: ImagePlan) -> None:
         return
 
 
+async def _respond(request: web.Request, size: str, scene: str) -> web.StreamResponse:
+    hass = request.app[KEY_HASS]
+    store = loaded_store(hass)
+    plan = plan_for(store.catalogue, scene) if store is not None and size in SIZE_NAMES else None
+    if plan is None:
+        return web.Response(status=HTTPStatus.NOT_FOUND)
+    try:
+        want = parse_request(size, request.query)
+    except ValueError as err:
+        return web.Response(status=HTTPStatus.BAD_REQUEST, text=str(err))
+    try:
+        body, content_type, rev = await async_serve(hass, plan, want)
+    except ImportError:
+        return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, text=NO_PILLOW)
+    except TooBusy:
+        return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, headers={"Retry-After": "5"})
+    etag = f'"{rev}-{want.size.label}"'
+    headers = {"ETag": etag, "Cache-Control": CACHE_VERSIONED if "v" in request.query else CACHE_PLAIN, "X-Content-Type-Options": "nosniff"}
+    if etag in request.headers.get("If-None-Match", ""):
+        return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=headers)
+    return web.Response(body=body, content_type=content_type, headers=headers)
+
+
 class SceneImageView(HomeAssistantView):
-    """A scene's photo as WebP, or its wave art as SVG."""
+    """A scene's photo as WebP, or its abstract art as SVG, with the size in the path."""
 
     url = IMAGE_URL + "/{size}/{scene:.+}"
     name = f"api:{DOMAIN}:image"
     requires_auth = False
 
     async def get(self, request: web.Request, size: str, scene: str) -> web.StreamResponse:
-        hass = request.app[KEY_HASS]
-        store = loaded_store(hass)
-        plan = plan_for(store.catalogue, scene) if store is not None and size in SIZE_NAMES else None
-        if plan is None:
-            return web.Response(status=HTTPStatus.NOT_FOUND)
-        try:
-            body, content_type, rev = await async_serve(hass, plan, size)
-        except ImportError:
-            return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, text=NO_PILLOW)
-        etag = f'"{rev}-{size}"'
-        headers = {"ETag": etag, "Cache-Control": CACHE_VERSIONED if "v" in request.query else CACHE_PLAIN, "X-Content-Type-Options": "nosniff"}
-        if etag in request.headers.get("If-None-Match", ""):
-            return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=headers)
-        return web.Response(body=body, content_type=content_type, headers=headers)
+        return await _respond(request, size, scene)
+
+
+class ScenePlainImageView(HomeAssistantView):
+    """The same image with everything in the query."""
+
+    url = IMAGE_URL + "/{scene}"
+    name = f"api:{DOMAIN}:image:plain"
+    requires_auth = False
+
+    async def get(self, request: web.Request, scene: str) -> web.StreamResponse:
+        return await _respond(request, DEFAULT_SIZE, scene)
 
 
 REJECT_STATUS = {

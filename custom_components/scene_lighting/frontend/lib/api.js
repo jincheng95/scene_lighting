@@ -117,6 +117,19 @@ export class Api {
     return this.ws("areas/suggest", { ha_areas: haAreas });
   }
 
+  // --- Playlists ---
+
+  // What a playlist record plays over a day, a year and at one moment. No
+  // date and minute means now.
+
+  simulate(record, at = {}) {
+    return this.ws("playlists/simulate", { record, ...at });
+  }
+
+  playPlaylist(playlist, area) {
+    return this.ws("playlists/play", { playlist, area });
+  }
+
   renameScene(key, newKey) {
     return this.ws("catalogue/rename", { key, new_key: newKey });
   }
@@ -135,15 +148,16 @@ export class Api {
     return this.ws("images/import_folder", { path, dry_run: dryRun, overwrite });
   }
 
-  // Wave art in every style; `rgb` draws an unsaved palette.
+  // Abstract art of one type, as SVG text; `rgb` draws an unsaved palette.
 
-  previewArt(scene, rgb, size = "thumb") {
-    return this.ws("images/preview", { scene, size, ...(rgb && rgb.length ? { rgb } : {}) });
+  async previewArt(scene, type, rgb, size = "thumb") {
+    const done = await this.ws("images/preview", { scene, size, types: [type], ...(rgb && rgb.length ? { rgb } : {}) });
+    return done.svg[type];
   }
 
-  imageUrl(size, scene, revision) {
+  imageUrl(size, scene, revision, query) {
     const hass = this.getHass();
-    const path = imagePath(size, scene, revision);
+    const path = imagePath(size, scene, revision, query);
     return hass?.hassUrl ? hass.hassUrl(path) : path;
   }
 

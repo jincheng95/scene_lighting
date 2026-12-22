@@ -156,28 +156,61 @@ export function whiteRange(light) {
   return (light.abilities || []).includes("white_range") && light.min_kelvin && light.max_kelvin ? `${light.min_kelvin}–${light.max_kelvin} K` : "";
 }
 
+// The list filters. `abilities` must all be there; `warm` and `cool` are the
+// kelvin a light has to reach at each end of its white range.
+
+export const noFacets = () => ({ abilities: [], warm: null, cool: null, maker: "", protocol: "" });
+
+export function anyFacet(chosen) {
+  return Boolean(chosen.abilities?.length || chosen.warm || chosen.cool || chosen.maker || chosen.protocol);
+}
+
 const FACETS = {
-  ability: (l) => l.abilities || [],
-  whites: (l) => [whiteRange(l)].filter(Boolean),
   maker: (l) => [l.maker].filter(Boolean),
   protocol: (l) => [l.protocol].filter(Boolean),
 };
 
 export function matchesFacets(light, chosen) {
+  const has = light.abilities || [];
+  const white = Boolean(whiteRange(light));
+  if (!(chosen.abilities || []).every((a) => has.includes(a))) return false;
+  if (chosen.warm && !(white && light.min_kelvin <= chosen.warm)) return false;
+  if (chosen.cool && !(white && light.max_kelvin >= chosen.cool)) return false;
   return Object.entries(FACETS).every(([key, read]) => !chosen[key] || read(light).includes(chosen[key]));
 }
 
 // The choices of one filter with how many lights each would show under the other filters.
 
-export function facetOptions(lights, facet, chosen = {}, titles = null) {
+export function facetOptions(lights, facet, chosen = {}) {
   const others = { ...chosen, [facet]: "" };
   const counts = new Map();
   for (const light of lights) {
     const shown = matchesFacets(light, others);
     for (const value of FACETS[facet](light)) counts.set(value, (counts.get(value) || 0) + (shown ? 1 : 0));
   }
-  const values = titles ? titles.filter((t) => counts.has(t.value)) : [...counts.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((value) => ({ value, title: value }));
-  return values.map(({ value, title }) => ({ value, text: `${title} (${counts.get(value)})` }));
+  return [...counts.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((value) => ({ value, text: `${value} (${counts.get(value)})` }));
+}
+
+// Each ability some light has, and how many lights would show with it chosen as well.
+
+export function abilityOptions(lights, chosen, titles) {
+  const shown = lights.filter((l) => matchesFacets(l, chosen));
+  const count = (list, value) => list.filter((l) => (l.abilities || []).includes(value)).length;
+  return titles.filter((t) => count(lights, t.value)).map((t) => ({ ...t, count: count(shown, t.value), on: (chosen.abilities || []).includes(t.value) }));
+}
+
+// The reach of the two white sliders in steps of 100 K, or null when every
+// light has the same end. The warm slider rests at its top and the cool one
+// at its bottom, where every light passes.
+
+export function whiteLimits(lights) {
+  const white = lights.filter(whiteRange);
+  const span = (key) => {
+    const values = white.map((l) => l[key]);
+    const [min, max] = [Math.floor(Math.min(...values) / 100) * 100, Math.ceil(Math.max(...values) / 100) * 100];
+    return white.length && max > min ? { min, max } : null;
+  };
+  return { warm: span("min_kelvin"), cool: span("max_kelvin") };
 }
 
 export function hasIssue(light) {

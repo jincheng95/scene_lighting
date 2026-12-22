@@ -28,11 +28,13 @@ UNSET = (*MISSING, "")
 
 
 class MoodSelect(AreaEntity, SelectEntity):
-    """An area's mood. Seasonal moods are listed inside their season."""
+    """An area's mood. Seasonal moods are listed inside their season, and the held mood always."""
 
     @property
     def options(self) -> list[str]:
-        return self.layer.mood_options()
+        listed = self.layer.mood_options()
+        held = self.slot_value
+        return listed if held in listed or held in UNSET else [*listed, held]
 
     @property
     def current_option(self) -> str | None:

@@ -27,19 +27,11 @@ from homeassistant.helpers.event import async_track_point_in_utc_time, async_tra
 from homeassistant.util import dt as dt_util
 
 from ..const import SCENE_SLEEP
+from ..playlists import in_window
 from .layer import MISSING, OFF, ON, StateLayer
 from .slots import KEEP_OFF, KEEP_ON, KEEPS, MOOD, PRE_SLEEP, SCENE, SEASON, Slot
 
 UNSET = (*MISSING, "")
-
-
-def in_window(window: dict[str, str] | None, today: date) -> bool:
-    """A `MM-DD` window holds today, wrapping the year end. No window always holds."""
-    if not window:
-        return True
-    now = today.strftime("%m-%d")
-    start, end = window["start"], window["end"]
-    return start <= now <= end if start <= end else now >= start or now <= end
 
 
 class Jobs:

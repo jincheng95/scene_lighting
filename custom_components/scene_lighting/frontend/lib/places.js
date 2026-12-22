@@ -42,13 +42,27 @@ export function placesIn(decision, lightingAreas, haAreas) {
   return out;
 }
 
-// Cards by floor, lowest first, with areas on no floor last. A lighting area
-// sits on the floor of its first zone. `extras` are areas with no scenes.
+// Floors in reading order: the ground floor and up, then the basement and
+// down, then outdoors, which carries a level of its own but is no storey.
+
+const OUTDOOR = /\b(outdoors?|outside|exterior|garden|yard)\b/i;
+
+function floorRank(floor) {
+  if (OUTDOOR.test(`${floor.floor_id} ${floor.name}`.replaceAll("_", " "))) return 2;
+  return (floor.level ?? 0) < 0 ? 1 : 0;
+}
+
+export function sortFloors(floors) {
+  const height = (f) => Math.abs(f.level ?? 99);
+  return [...floors].sort((a, b) => floorRank(a) - floorRank(b) || height(a) - height(b) || a.name.localeCompare(b.name));
+}
+
+// Cards by floor, with areas on no floor last. A lighting area sits on the
+// floor of its first zone. `extras` are areas with no scenes.
 
 export function byFloor(lightingAreas, haAreas, floors, extras) {
   const floorOf = Object.fromEntries(haAreas.map((a) => [a.area_id, a.floor_id || ""]));
-  const known = [...floors].sort((a, b) => (a.level ?? 99) - (b.level ?? 99) || a.name.localeCompare(b.name));
-  const groups = [...known, { floor_id: "", name: "", icon: null }].map((floor) => ({ floor, keys: [], areas: [] }));
+  const groups = [...sortFloors(floors), { floor_id: "", name: "", icon: null }].map((floor) => ({ floor, keys: [], areas: [] }));
   const group = (id) => groups.find((g) => g.floor.floor_id === id) || groups[groups.length - 1];
   for (const [key, record] of Object.entries(lightingAreas)) group(floorOf[record.ha_areas?.[0]] || "").keys.push(key);
   for (const area of haAreas) if (extras.includes(area.area_id)) group(area.floor_id || "").areas.push(area);

@@ -18,7 +18,8 @@ SECTION_SCENES: Final = "scenes"
 SECTION_WLED_ROLES: Final = "wled_roles"
 SECTION_DEFAULTS: Final = "defaults"
 SECTION_AREAS: Final = "areas"
-SECTIONS: Final = (SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES, SECTION_DEFAULTS, SECTION_AREAS)
+SECTION_PLAYLISTS: Final = "playlists"
+SECTIONS: Final = (SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES, SECTION_DEFAULTS, SECTION_AREAS, SECTION_PLAYLISTS)
 
 # Where per-area state lives. `helpers` reads and writes the house's helper
 # entities, `mirror` keeps the integration's entities and the helpers in step,

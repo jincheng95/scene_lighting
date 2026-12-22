@@ -1,11 +1,12 @@
 // House: what belongs to no single area. The seasons with their dates, an icon
-// per mood, and the state the integration holds for the whole house.
+// and an abstract art type per mood, and the state the integration holds for the whole house.
 
 import { dayText, inWindow, slotsOf, windowProblem, withWindow } from "../lib/areas.js";
-import { button, monthDay, toggleSwitch } from "../lib/controls.js";
+import { button, monthDay, sceneThumb, toggleSwitch } from "../lib/controls.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
 import { icon, moodIcon, moodIconName } from "../lib/icons.js";
+import { VARIANTS, builtinType, moodType, typeTitle } from "../lib/images.js";
 import { stateFold } from "./state-table.js";
 
 const BACKEND_TEXT = {
@@ -25,6 +26,7 @@ export class HouseView {
     this.el = h("div");
     this.folds = new Folds("house");
     this.dates = {};
+    this.picking = "";
   }
 
   isDirty() {
@@ -35,15 +37,19 @@ export class HouseView {
     this.dates = {};
   }
 
-  async show() {
+  // `mood` opens the art picker of one mood.
+
+  async show({ mood = "" } = {}) {
     if (!this.state) replace(this.el, h("div", { class: "loading" }, "Loading…"));
     try {
-      [this.catalogue, this.state] = await Promise.all([this.ctx.catalogue(), this.ctx.api.areasState()]);
+      [this.catalogue, this.state, this.images] = await Promise.all([this.ctx.catalogue(), this.ctx.api.areasState(), this.ctx.images().catch(() => null)]);
     } catch (err) {
       replace(this.el, errorBox(this.ctx.errorText(err)));
       return;
     }
+    if (mood) this.picking = mood;
     this.render();
+    if (mood) this.el.querySelector(".mood-row.picking")?.scrollIntoView({ block: "start" });
   }
 
   async run(action, done) {
@@ -81,8 +87,8 @@ export class HouseView {
       h(
         "div",
         { class: "card" },
-        h("h2", null, "Mood icons"),
-        h("p", { class: "muted" }, "The panel shows these beside each mood. An empty field uses the built-in icon."),
+        h("h2", null, "Moods"),
+        h("p", { class: "muted" }, "Each mood has an icon and one kind of abstract art. Every scene of the mood draws that art in its own colours. An empty icon field uses the built-in icon."),
         moods.map(([name, record]) => this.moodRow(name, record)),
       ),
       h(
@@ -141,6 +147,53 @@ export class HouseView {
     } else {
       pick = h("input", { type: "text", value: record.icon || "", placeholder: moodIconName(name), "aria-label": `${name} icon`, onchange: (ev) => save(ev.target.value.trim()) });
     }
-    return h("div", { class: "mood-row" }, icon(moodIconName(name, record)), h("span", { class: "name" }, name), pick);
+    const open = this.picking === name;
+    return h(
+      "div",
+      { class: open ? "mood-row picking" : "mood-row" },
+      icon(moodIconName(name, record)),
+      h("span", { class: "name" }, name),
+      pick,
+      this.images
+        ? h(
+            "button",
+            { class: "art-pick", type: "button", "aria-expanded": String(open), "aria-label": `${name} abstract art`, onclick: () => ((this.picking = open ? "" : name), this.render()) },
+            sceneThumb(this.artUrl(name, record, moodType(name, record, this.images))),
+            h("span", null, typeTitle(moodType(name, record, this.images))),
+          )
+        : null,
+      open && this.images ? this.artTiles(name, record) : null,
+    );
+  }
+
+  // The mood's first scene, drawn as one type.
+
+  artUrl(mood, record, type) {
+    const scene = (record.scenes || []).find((s) => s in (this.images.images || {}));
+    return scene ? this.ctx.api.imageUrl("thumb", scene, this.images.images[scene].revision, { variant: VARIANTS.ABSTRACT, type }) : "";
+  }
+
+  // Every type in the mood's own colours. The built-in type clears the mood's choice.
+
+  artTiles(name, record) {
+    const now = moodType(name, record, this.images);
+    const builtin = builtinType(name, this.images);
+    const save = (type) => {
+      const next = { ...record, art: type };
+      if (type === builtin) delete next.art;
+      return this.saveMood(name, next, `${name} now draws ${typeTitle(type)}`);
+    };
+    return h(
+      "div",
+      { class: "style-tiles", role: "group", "aria-label": `${name} abstract art` },
+      this.images.types.map((type) =>
+        h(
+          "button",
+          { type: "button", class: "style-tile", "aria-pressed": String(type === now), onclick: () => type !== now && save(type) },
+          sceneThumb(this.artUrl(name, record, type)),
+          h("span", null, type === builtin ? `${typeTitle(type)} (built in)` : typeTitle(type)),
+        ),
+      ),
+    );
   }
 }

@@ -345,8 +345,10 @@ randomize_area_scene:
       required: true
       selector:
         text: {}
+    playlist:
+      selector:
+        text: {}
     mode:
-      required: true
       selector:
         select:
           options:
@@ -399,6 +401,9 @@ scene_browser_apply:
 
 scene_browser_randomize:
   fields:
+    playlist:
+      selector:
+        text: {}
     mood:
       selector:
         text: {}

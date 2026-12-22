@@ -7,7 +7,7 @@
 // bounds and the threshold go through `areas/set`, which writes through the
 // state layer. An area's record opens in the dialog.
 
-import { button, iconButton, linkChip, toggleSwitch } from "../lib/controls.js";
+import { button, goLink, iconButton, linkChip, toggleSwitch } from "../lib/controls.js";
 import {
   BOUNDS,
   boundValue,
@@ -22,6 +22,7 @@ import { errorBox, field, h, replace, select } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
 import { areaIcon, floorIcon, icon, moodIcon } from "../lib/icons.js";
 import { byFloor, lightingKey } from "../lib/places.js";
+import { loadPref, savePref } from "../lib/prefs.js";
 import { LightGroups } from "./light-groups.js";
 import { stateFold } from "./state-table.js";
 
@@ -31,6 +32,7 @@ const KEEPS = [
 ];
 
 const RELOAD_WAIT = 2000;
+const PLAIN_KEY = "areas.plain";
 
 export class AreasView {
   constructor(ctx) {
@@ -38,6 +40,7 @@ export class AreasView {
     this.el = h("div");
     this.folds = new Folds("areas");
     this.groups = new LightGroups(ctx);
+    this.showPlain = loadPref(PLAIN_KEY, true);
   }
 
   isDirty() {
@@ -64,8 +67,14 @@ export class AreasView {
     }
     const target = area && (area in (this.catalogue.areas || {}) ? area : lightingKey(area, this.catalogue.areas) || area);
     if (target) this.folds.reveal(target);
+    if (target && !(target in (this.catalogue.areas || {}))) this.setPlain(true);
     this.render();
     if (target) this.cards[target]?.scrollIntoView({ block: "start" });
+  }
+
+  setPlain(on) {
+    this.showPlain = on;
+    savePref(PLAIN_KEY, on);
   }
 
   async run(action, done) {
@@ -99,15 +108,22 @@ export class AreasView {
     this.folds.reset();
     this.cards = {};
     const floorTitle = ({ floor }) => (floor.floor_id ? [floorIcon(floor), floor.name] : [icon("mdi:home-outline"), "On no floor"]);
-    const sections = byFloor(lighting, areas, floors, extras);
+    const sections = byFloor(lighting, areas, floors, this.showPlain ? extras : []);
     replace(
       this.el,
       h(
         "div",
         { class: "card" },
         differs ? h("div", { class: "banner warning" }, `${differs} value(s) differ from their house helper. The next helper change brings them back in step.`) : null,
-        h("div", { class: "row" }, button("Add area", () => this.ctx.open("area", { create: true }), "primary"), button("Refresh", () => this.show()), this.folds.controls()),
-        h("p", { class: "muted" }, "Seasons and mood icons are under Settings, House."),
+        h(
+          "div",
+          { class: "row" },
+          button("Add area", () => this.ctx.open("area", { create: true }), "primary"),
+          button("Refresh", () => this.show()),
+          extras.length ? toggleSwitch(this.showPlain, (on) => (this.setPlain(on), this.render()), `Areas with no scenes (${extras.length})`) : null,
+          this.folds.controls(),
+        ),
+        h("p", { class: "muted" }, "Seasons, mood icons and abstract art are under Settings, House."),
       ),
       sections.length ? null : h("div", { class: "card muted" }, "No lighting area is declared yet."),
       sections.map((g) => [
@@ -164,7 +180,18 @@ export class AreasView {
           { class: "row top" },
           h("div", { class: "mood-field" }, moodIcon(mood, this.catalogue.moods[mood])),
           field("Mood", select(live.mood_options.length ? live.mood_options : [mood], mood, (m) => pick(m, sceneOptions(this.catalogue.moods, m, record.sleep)[0] || "")), "Picking a mood takes its first scene."),
-          field("Scene", select(scenes.includes(live.scene) ? scenes : [live.scene, ...scenes], live.scene, (s) => pick(mood, s)), "A pick clears Keep off, and Keep on for Sleep."),
+          h(
+            "div",
+            { class: "field" },
+            h("span", { class: "field-label" }, "Scene"),
+            h(
+              "div",
+              { class: "with-link" },
+              select(scenes.includes(live.scene) ? scenes : [live.scene, ...scenes], live.scene, (s) => pick(mood, s), { "aria-label": "Scene" }),
+              goLink(`Open ${live.scene} in Scenes`, () => this.ctx.open("scenes", { scene: live.scene, mood })),
+            ),
+            h("span", { class: "help" }, "A pick clears Keep off, and Keep on for Sleep."),
+          ),
           field(
             "Light threshold",
             h("input", {

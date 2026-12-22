@@ -1,7 +1,7 @@
 // Reusable form controls built from native inputs.
 
 import { h, select } from "./dom.js";
-import { icon } from "./icons.js";
+import { icon, svgPath } from "./icons.js";
 import { DAYS, MONTHS } from "./areas.js";
 import { parseNumber } from "./labels.js";
 import { hexToRgb, rgbToHex } from "./scene.js";
@@ -97,10 +97,20 @@ export function monthDay(value, onChange, label) {
   return wrap;
 }
 
-// A chip that opens something. Inside a `summary` it does not toggle it.
+// mdi:chevron-right
+const CHEVRON_RIGHT = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
+const chevron = () => h("span", { class: "go" }, svgPath(CHEVRON_RIGHT));
+
+// A chip that opens something, marked by a chevron. Inside a `summary` it does not toggle it.
 
 export function linkChip(content, onclick, { kind = "", ...props } = {}) {
-  return h("button", { class: `chip link ${kind}`.trim(), type: "button", ...props, onclick: (ev) => (ev.preventDefault(), ev.stopPropagation(), onclick()) }, content);
+  return h("button", { class: `chip link ${kind}`.trim(), type: "button", ...props, onclick: (ev) => (ev.preventDefault(), ev.stopPropagation(), onclick()) }, content, chevron());
+}
+
+// A bare chevron beside the name of what it opens. `label` says where it goes.
+
+export function goLink(label, onclick) {
+  return h("button", { class: "go-link", type: "button", "aria-label": label, title: label, onclick: (ev) => (ev.preventDefault(), ev.stopPropagation(), onclick()) }, chevron());
 }
 
 // A small text button with an icon.

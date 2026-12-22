@@ -114,7 +114,7 @@ export class PlaylistsView {
     if (!this.data) replace(this.el, h("div", { class: "loading" }, "Loading playlists…"));
     const editing = this.isDirty();
     try {
-      [this.data, this.images] = await Promise.all([this.ctx.catalogue(), this.ctx.images().catch(() => null)]);
+      [this.data, this.images] = await Promise.all([this.ctx.catalogue(), this.ctx.images().catch(() => null), this.ctx.pickers()]);
     } catch (err) {
       replace(this.el, errorBox(this.ctx.errorText(err)));
       return;

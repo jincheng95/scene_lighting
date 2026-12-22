@@ -1,11 +1,15 @@
 """Sleep baseline: a light switched on in a sleeping area comes up at the Sleep level.
 
 Home Assistant cannot intercept a service call before it reaches a light, so
-this is a state listener. When a covered light goes from `off` to `on` while
+this is a state listener. When a painted light goes from `off` to `on` while
 its area's mood helper reads Adaptive and its scene helper reads Sleep, the
 listener turns the light on again at the level and colour PAL paints for
 Sleep there, with its label profile and LUT, at transition 0. The light shows
 its old level for the moment in between.
+
+A painted light is one the area painter would light: in the area's Magic
+Areas lights or its role segments, not labelled out, not excluded by a rule
+that holds now, and no group. A WLED segment the Adaptive paints skip is out.
 
 The listener leaves a turn-on alone when
 
@@ -37,8 +41,9 @@ from typing import Any
 
 from datetime import datetime
 
-from homeassistant.const import EVENT_STATE_CHANGED, STATE_OFF, STATE_ON
+from homeassistant.const import ATTR_ENTITY_ID, EVENT_STATE_CHANGED, STATE_OFF, STATE_ON
 from homeassistant.core import CoreState, Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.start import async_at_started
@@ -52,8 +57,9 @@ from .const import DOMAIN, MOOD_ADAPTIVE, SCENE_SLEEP
 from .decisions import decision_log, in_flight, note_branch, note_read, recording
 from .hassview import is_state, states
 from .labels import profile_from_hass
-from .painters.area import bound_overrides
+from .painters.area import bound_overrides, exclude_list, read_pools
 from .state import layer as area_state
+from .steps import Run
 from .tasks import spawn
 
 SERVICE = "sleep_baseline"
@@ -77,6 +83,25 @@ def sleeping(hass: HomeAssistant, catalogue: Catalogue, area: str) -> bool:
     sleep = catalogue.defaults.sleep_or_default
     mood, scene = sleep.helper("mood", area), sleep.helper("scene", area)
     return bool(mood and scene) and area_state.is_on(hass, mood, MOOD_ADAPTIVE) and area_state.is_on(hass, scene, SCENE_SLEEP)
+
+
+def painted(hass: HomeAssistant, catalogue: Catalogue, area: str, light: str) -> bool:
+    """The area painter would light this one light in Sleep, were the light asked for."""
+    state = hass.states.get(light)
+    if state is None or state.attributes.get(ATTR_ENTITY_ID) is not None:
+        return False
+    profile = profile_from_hass(hass, light)
+    if profile.no_auto or profile.magic_area_group:
+        return False
+    run = Run(hass, None, catalogue)
+    try:
+        excluded = exclude_list(run, area, [])
+        pools = read_pools(run, area, excluded)
+    except HomeAssistantError:
+        return False
+    if light in excluded or light not in pools.area_lights + pools.masters + pools.segments + pools.sleep_set:
+        return False
+    return not (wled.is_wled(hass, light) and profile.no_adaptive)
 
 
 def baseline_plan(hass: HomeAssistant, catalogue: Catalogue, area: str, light: str) -> list[Any]:
@@ -160,7 +185,7 @@ def async_setup_sleep_baseline(hass: HomeAssistant, loaded: Callable[[HomeAssist
         catalogue: Catalogue = loaded(hass).catalogue
         sleep = catalogue.defaults.sleep_or_default
         light = event.data["entity_id"]
-        if not sleep.enforce_baseline_on_turn_on or light not in sleep.lights:
+        if not sleep.enforce_baseline_on_turn_on:
             return
         if not listening(sleep.startup_grace):
             return
@@ -169,6 +194,8 @@ def async_setup_sleep_baseline(hass: HomeAssistant, loaded: Callable[[HomeAssist
             return
         area = light_area(hass, light)
         if area is None or in_flight(hass).get(area) or not sleeping(hass, catalogue, area):
+            return
+        if not painted(hass, catalogue, area, light):
             return
         spawn(hass, correct(hass, catalogue, area, light, new), f"sleep baseline {light}")
 

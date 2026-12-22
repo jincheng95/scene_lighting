@@ -5,6 +5,7 @@
 
 import { Api, errorText } from "./lib/api.js";
 import { fire, h, replace } from "./lib/dom.js";
+import { loadPickers, refreshPickers } from "./lib/ha.js";
 import { STYLES } from "./lib/styles.js";
 import { svgPath } from "./lib/icons.js";
 import { AreaDialog } from "./views/area-dialog.js";
@@ -14,10 +15,12 @@ import { DefaultsView } from "./views/defaults.js";
 import { GroupView } from "./views/group.js";
 import { HouseView } from "./views/house.js";
 import { LightsView } from "./views/lights.js";
+import { MoodsView } from "./views/moods.js";
 import { PlaylistsView } from "./views/playlists.js";
 import { PreviewView } from "./views/preview.js";
 import { SceneEditorView } from "./views/scene-editor.js";
 import { ScenesView } from "./views/scenes.js";
+import { SeasonsView } from "./views/seasons.js";
 import { TransferView } from "./views/transfer.js";
 
 // mdi:menu
@@ -26,10 +29,22 @@ const MENU_PATH = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
 // mdi:close
 const CLOSE_PATH = "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z";
 
-// A tab is one view, or a group of parts behind segments.
+// The records with a part of their own in Settings. Defaults holds the rest.
+
+const OWN_PART = ["area_state", "sleep", "wled_roles"];
+
+// A tab is one view, or a group of parts behind segments. `options` go to a part's view.
 
 const TABS = [
-  { id: "scenes", title: "Scenes", View: ScenesView },
+  {
+    id: "scenes",
+    title: "Scenes",
+    parts: [
+      { id: "scenes", title: "Scenes", View: ScenesView },
+      { id: "moods", title: "Moods", View: MoodsView },
+      { id: "seasons", title: "Seasons", View: SeasonsView },
+    ],
+  },
   { id: "playlists", title: "Playlists", View: PlaylistsView },
   { id: "areas", title: "Areas", View: AreasView },
   { id: "lights", title: "Lights", View: LightsView },
@@ -45,8 +60,11 @@ const TABS = [
     id: "settings",
     title: "Settings",
     parts: [
+      { id: "randomizer", title: "Randomizer", View: DefaultsView, options: { only: "area_state" } },
+      { id: "sleep", title: "Sleep", View: DefaultsView, options: { only: "sleep" } },
+      { id: "wled-effects", title: "WLED effects", View: DefaultsView, options: { only: "wled_roles" } },
+      { id: "defaults", title: "Defaults", View: DefaultsView, options: { except: OWN_PART } },
       { id: "house", title: "House", View: HouseView },
-      { id: "defaults", title: "Defaults", View: DefaultsView },
       { id: "transfer", title: "Import / export", View: TransferView },
     ],
   },
@@ -59,12 +77,12 @@ const DIALOGS = {
   area: { title: "Lighting area", View: AreaDialog },
 };
 
-// The tab an id names, and the part inside it when the id is a part's.
+// The tab an id names, and the part inside it. An id that names both means the part.
 
 export function resolveTab(id) {
   for (const tab of TABS) {
-    if (tab.id === id) return [tab.id, {}];
     if (tab.parts?.some((p) => p.id === id)) return [tab.id, { part: id }];
+    if (tab.id === id) return [tab.id, {}];
   }
   return [null, {}];
 }
@@ -91,9 +109,11 @@ class SceneLightingPanel extends HTMLElement {
   }
 
   set hass(hass) {
-    const first = !this._hass;
+    const last = this._hass;
+    const first = !last;
     this._hass = hass;
-    if (first && this._built) this._open(this._tab, this._startParams);
+    if (last && ["entities", "devices", "areas", "locale"].some((key) => last[key] !== hass[key])) refreshPickers(this.shadowRoot, hass);
+    if (first && this._built) this._show(this._tab, this._startParams);
   }
 
   get hass() {
@@ -120,7 +140,7 @@ class SceneLightingPanel extends HTMLElement {
     window.addEventListener("beforeunload", this._onBeforeUnload);
     if (this._built) return;
     this._build();
-    if (this._hass) this._open(this._tab, this._startParams);
+    if (this._hass) this._show(this._tab, this._startParams);
   }
 
   disconnectedCallback() {
@@ -145,6 +165,7 @@ class SceneLightingPanel extends HTMLElement {
         this._catalogue = null;
         this._images = null;
       },
+      pickers: () => loadPickers(this._hass, this.shadowRoot),
       errorText,
     };
   }
@@ -186,7 +207,7 @@ class SceneLightingPanel extends HTMLElement {
             "data-tab": t.id,
             "aria-selected": String(t.id === this._tab),
             tabindex: t.id === this._tab ? "0" : "-1",
-            onclick: () => this._open(t.id, {}),
+            onclick: () => this._show(t.id, {}),
           },
           t.title,
         ),
@@ -240,7 +261,7 @@ class SceneLightingPanel extends HTMLElement {
     if (next === undefined) return;
     ev.preventDefault();
     const id = ids[(next + ids.length) % ids.length];
-    this._open(id, {});
+    this._show(id, {});
     this._tabsEl.querySelector(`[data-tab="${this._tab}"]`)?.focus();
   }
 
@@ -293,8 +314,13 @@ class SceneLightingPanel extends HTMLElement {
   _open(id, params) {
     if (id in DIALOGS) return this._openDialog(id, params);
     const [tab, extra] = resolveTab(id);
-    if (!tab || !this._closeDialog(true)) return;
-    params = { ...params, ...extra };
+    if (tab) this._show(tab, { ...params, ...extra });
+  }
+
+  // Opens a tab. Without a part, a tab that has parts returns to its last one.
+
+  _show(tab, params) {
+    if (!this._closeDialog(true)) return;
     const current = this._views[this._tab];
     const leaving = tab !== this._tab || (params && Object.keys(params).length > 0);
     if (current && leaving && current.isDirty?.()) {

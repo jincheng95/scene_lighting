@@ -696,14 +696,13 @@ class SleepSettings:
 
     - `keep_dark_lights_dark_on_entry`: a paint that moves a lit area into
       Sleep leaves its dark lights dark.
-    - `enforce_baseline_on_turn_on`: a listed light that goes off to on while
+    - `enforce_baseline_on_turn_on`: a painted light that goes off to on while
       its area sits on Sleep, and that the integration did not paint, is
       turned on again at its Sleep baseline.
     - `mood_helper` and `scene_helper` name an area's helpers, with a `{slug}`
       placeholder that `helper_slug_aliases` fills from the area id.
     - `startup_grace` is how long, in seconds after Home Assistant starts,
       the baseline leaves turn-ons alone, so restored states are not re-issued.
-    - `lights` are the lights the baseline covers.
     """
 
     keep_dark_lights_dark_on_entry: bool = True
@@ -712,7 +711,6 @@ class SleepSettings:
     mood_helper: str = ""
     scene_helper: str = ""
     helper_slug_aliases: dict[str, str] = field(default_factory=dict)
-    lights: list[str] = field(default_factory=list)
 
     FIELDS = (
         "keep_dark_lights_dark_on_entry",
@@ -721,12 +719,15 @@ class SleepSettings:
         "mood_helper",
         "scene_helper",
         "helper_slug_aliases",
-        "lights",
     )
+
+    # Named the lights the baseline covered before 0.11.0; read and dropped.
+
+    RETIRED = ("lights",)
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> SleepSettings:
-        raw = _mapping(raw, path)
+        raw = {k: v for k, v in _mapping(raw, path).items() if k not in cls.RETIRED}
         _no_extra(raw, cls.FIELDS, path)
         helpers = {}
         for name in ("mood_helper", "scene_helper"):
@@ -736,7 +737,6 @@ class SleepSettings:
             enforce_baseline_on_turn_on=_bool(raw.get("enforce_baseline_on_turn_on", True), f"{path}.enforce_baseline_on_turn_on"),
             startup_grace=_int(raw.get("startup_grace", 30), f"{path}.startup_grace", 0, 600),
             helper_slug_aliases=_str_map(raw.get("helper_slug_aliases", {}), f"{path}.helper_slug_aliases"),
-            lights=_list_of(raw.get("lights", []), f"{path}.lights", _entity),
             **helpers,
         )
 
@@ -748,7 +748,6 @@ class SleepSettings:
             "mood_helper": self.mood_helper,
             "scene_helper": self.scene_helper,
             "helper_slug_aliases": dict(self.helper_slug_aliases),
-            "lights": list(self.lights),
         }
 
     def helper(self, name: str, area: str) -> str:

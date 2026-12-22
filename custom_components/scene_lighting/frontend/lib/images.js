@@ -7,7 +7,7 @@ export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp"];
 export const DEFAULT_FOCAL = [0.5, 0.5];
 
-export const VARIANTS = { PHOTO: "photo", ABSTRACT: "abstract" };
+export const VARIANTS = { PHOTO: "photo", PRESET: "preset", ABSTRACT: "abstract" };
 
 // `/api/scene_lighting/image/<size>/<scene>`. The revision busts the browser
 // cache after an upload or an edit. `query` takes `variant` and `type`.

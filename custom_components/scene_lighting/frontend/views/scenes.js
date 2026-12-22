@@ -118,7 +118,7 @@ export class ScenesView {
           Object.entries(areas).map(([key, area]) => h("option", { value: key, selected: this.target === key }, `Show in ${area.name}`)),
         )
       : null;
-    this.hintEl = h("span", { class: "muted grow" }, this.hint());
+    this.hintEl = h("span", { class: "muted grow hint" }, this.hint());
     this.listEl = h("div", {
       class: ["scene-list", this.visible.images ? "" : "hide-images", this.visible.palettes ? "" : "hide-palettes"].filter(Boolean).join(" "),
     });

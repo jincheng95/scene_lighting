@@ -23,6 +23,7 @@ import {
   validateScene,
   xyToRgb,
 } from "../lib/scene.js";
+import { entityPicker } from "../lib/ha.js";
 import { ImageCard } from "./image-card.js";
 import { roleEditor } from "./role-editor.js";
 
@@ -58,7 +59,7 @@ export class SceneEditorView {
       return;
     }
     this.data = data;
-    this.images = await this.ctx.images().catch(() => null);
+    [this.images] = await Promise.all([this.ctx.images().catch(() => null), this.ctx.pickers()]);
     if (params.scene && data.scenes[params.scene]) this.load(params.scene, params.mood);
     else if (params.create) this.startNew(params.scene || "", params.mood || "");
     if (this.name === null) {
@@ -276,9 +277,7 @@ export class SceneEditorView {
       Object.entries(d.effects || {}).map(([entity, effect]) => this.effectRow(d, entity, effect, at, onInput, redraw)),
       button("Add effect", () => {
         d.effects = d.effects || {};
-        let n = 1;
-        while (`light.new_${n}` in d.effects) n++;
-        d.effects[`light.new_${n}`] = "";
+        d.effects[""] ??= "";
         redraw();
       }, "small"),
       this.slot(`${at}.effects`),
@@ -331,12 +330,12 @@ export class SceneEditorView {
       const entries = Object.entries(d.effects).map(([k, v]) => (k === key ? [next, v] : [k, v]));
       d.effects = Object.fromEntries(entries);
       key = next;
-      onInput();
+      redraw();
     };
     return h(
       "div",
       { class: "field row" },
-      textInput(entity, rename, { "aria-label": "Light entity id", placeholder: "Entity id" }),
+      entityPicker({ hass: this.ctx.hass(), value: entity, domains: ["light"], exclude: Object.keys(d.effects).filter((e) => e && e !== entity), label: "Light", onChange: rename }),
       textInput(effect, (v) => ((d.effects[key] = v), onInput()), { "aria-label": "Effect name", placeholder: "Effect" }),
       button("Remove", () => (delete d.effects[key], redraw()), "small"),
       this.slot(`${at}.effects.${entity}`),

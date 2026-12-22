@@ -1,7 +1,8 @@
 """Scene images: what to serve for a scene, stored photos and their derived sizes.
 
-Originals live in `<config>/scene_lighting/images/originals/`, derived WebP
-files in `.../cache/`. A file name is a slug of the scene name plus a short
+Photos live in `<config>/scene_lighting/images/originals/`, derived WebP files
+in `.../cache/`. The first photo a scene had moves to `.../presets/` when
+another replaces it, and stays on offer as the `preset` variant. A file name is a slug of the scene name plus a short
 hash of the exact name, so no caller string ever becomes a path.
 
 Everything here that touches the disk or Pillow blocks, so callers run it in
@@ -17,7 +18,7 @@ so two writers never share one.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from io import BytesIO
 import json
@@ -44,6 +45,7 @@ MAX_PIXELS = 50_000_000
 UPLOAD_FORMATS = ("JPEG", "PNG", "WEBP")
 
 ORIGINALS = "originals"
+PRESETS = "presets"
 CACHE = "cache"
 PHOTO_EXTS = (".jpg", ".png")
 JPEG_QUALITY = 95
@@ -93,7 +95,8 @@ DEFAULT_SIZE = "hero"
 
 PHOTO = "photo"
 ABSTRACT = "abstract"
-VARIANTS = (PHOTO, ABSTRACT)
+PRESET = "preset"
+VARIANTS = (PHOTO, PRESET, ABSTRACT)
 
 # Limits on a size a URL can ask for, because the view needs no token.
 
@@ -127,7 +130,7 @@ def parse_request(named: str, query: Mapping[str, str]) -> ImageRequest:
     """
     variant = query.get("variant", PHOTO)
     if variant not in VARIANTS:
-        raise ValueError(f"variant takes {' or '.join(VARIANTS)}")
+        raise ValueError(f"variant takes {', '.join(VARIANTS)}")
     kind = query.get("type", "")
     if kind and kind not in TYPES:
         raise ValueError(f"type takes one of {', '.join(TYPES)}")
@@ -248,13 +251,23 @@ def file_stem(name: str) -> str:
     return f"{slug}-{hashlib.sha256(name.encode()).hexdigest()[:8]}"
 
 
-def find_photo(root: Path, name: str) -> Path | None:
+def find_photo(root: Path, name: str, folder: str = ORIGINALS) -> Path | None:
     stem = file_stem(name)
     for ext in PHOTO_EXTS:
-        path = root / ORIGINALS / f"{stem}{ext}"
+        path = root / folder / f"{stem}{ext}"
         if path.is_file():
             return path
     return None
+
+
+def find_variant(root: Path, plan: ImagePlan, variant: str) -> tuple[Path | None, bool]:
+    """The file behind a photo variant, and whether it is a preset set aside.
+
+    A photo that was never replaced is the scene's preset too.
+    """
+    if variant == PRESET and (path := find_photo(root, plan.name, PRESETS)) is not None:
+        return path, True
+    return (None if variant == ABSTRACT else find_photo(root, plan.name)), False
 
 
 def photo_stamp(path: Path) -> str:
@@ -262,9 +275,9 @@ def photo_stamp(path: Path) -> str:
     return f"{st.st_mtime_ns}-{st.st_size}"
 
 
-def photo_stamps(root: Path) -> dict[str, str]:
+def photo_stamps(root: Path, where: str = ORIGINALS) -> dict[str, str]:
     """Stamp per stored stem, from one directory scan."""
-    folder = root / ORIGINALS
+    folder = root / where
     if not folder.is_dir():
         return {}
     out = {}
@@ -294,26 +307,39 @@ def clear_cache(root: Path, name: str) -> None:
         path.unlink(missing_ok=True)
 
 
-def delete_photo(root: Path, name: str) -> bool:
-    """Remove a scene's photo and its derived files. True when there was one."""
+def _drop(root: Path, name: str, folder: str) -> bool:
     found = False
-    for ext in PHOTO_EXTS:
-        path = root / ORIGINALS / f"{file_stem(name)}{ext}"
-        if path.is_file():
-            path.unlink()
-            found = True
+    while (path := find_photo(root, name, folder)) is not None:
+        path.unlink()
+        found = True
+    return found
+
+
+def delete_photo(root: Path, name: str) -> bool:
+    """Remove a scene's photo, its preset and its derived files. True when there was one."""
+    found = [_drop(root, name, folder) for folder in (ORIGINALS, PRESETS)]
+    clear_cache(root, name)
+    return any(found)
+
+
+def remove_photo(root: Path, name: str) -> bool:
+    """Take a scene's photo away. The photo it replaced, if any, takes its place again. True when there was one."""
+    found = _drop(root, name, ORIGINALS)
+    if (preset := find_photo(root, name, PRESETS)) is not None:
+        os.replace(preset, root / ORIGINALS / preset.name)
     clear_cache(root, name)
     return found
 
 
 def rename_photo(root: Path, old: str, new: str) -> bool:
-    """Move a scene's photo to a new name. True when there was one."""
-    src = find_photo(root, old)
+    """Move a scene's photo and preset to a new name. True when there was one."""
+    files = [path for folder in (ORIGINALS, PRESETS) if (path := find_photo(root, old, folder)) is not None]
     clear_cache(root, old)
-    if src is None:
+    if not files:
         return False
     delete_photo(root, new)
-    os.replace(src, root / ORIGINALS / f"{file_stem(new)}{src.suffix}")
+    for src in files:
+        os.replace(src, src.with_name(f"{file_stem(new)}{src.suffix}"))
     return True
 
 
@@ -392,9 +418,16 @@ Served = tuple[bytes, str, str]
 _CUSTOM = re.compile(r"-(?:fit)?\d+x\d+-[0-9a-f]+\.webp$")
 
 
-def _derived(root: Path, plan: ImagePlan, src: Path, size: Size) -> tuple[Path, str]:
+def _framed(plan: ImagePlan, aside: bool) -> ImagePlan:
+    """The scene's focal point belongs to its photo, so a preset set aside is cropped at its middle."""
+    return replace(plan, focal=ImageSetting().focal) if aside else plan
+
+
+def _derived(root: Path, plan: ImagePlan, src: Path, size: Size, aside: bool) -> tuple[Path, str, str]:
+    """The derived file, its revision, and the pattern of this file's earlier revisions."""
     rev = photo_revision(plan, photo_stamp(src))
-    return root / CACHE / f"{file_stem(plan.name)}-{size.label}-{rev}.webp", rev
+    front = f"{file_stem(plan.name)}-{'preset-' if aside else ''}{size.label}"
+    return root / CACHE / f"{front}-{rev}.webp", rev, f"{front}-*.webp"
 
 
 def _art(plan: ImagePlan, want: ImageRequest) -> Served:
@@ -407,10 +440,10 @@ def read_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served | None
     Art is drawn here, also for a photo the scene does not have. A photo is
     only read, never rendered.
     """
-    src = find_photo(root, plan.name) if want.variant == PHOTO else None
+    src, aside = find_variant(root, plan, want.variant)
     if src is None:
         return _art(plan, want)
-    cached, rev = _derived(root, plan, src, want.size)
+    cached, rev, _ = _derived(root, _framed(plan, aside), src, want.size, aside)
     try:
         return cached.read_bytes(), "image/webp", rev
     except FileNotFoundError:
@@ -422,12 +455,13 @@ def render_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
     with RENDER_LOCK:
         if (ready := read_image(root, plan, want)) is not None:
             return ready
-        src = find_photo(root, plan.name)
+        src, aside = find_variant(root, plan, want.variant)
         if src is None:
             return _art(plan, want)
-        cached, rev = _derived(root, plan, src, want.size)
-        data = render_photo(src, want.size, plan.focal)
-        for old in (root / CACHE).glob(f"{file_stem(plan.name)}-{want.size.label}-*.webp"):
+        framed = _framed(plan, aside)
+        cached, rev, earlier = _derived(root, framed, src, want.size, aside)
+        data = render_photo(src, want.size, framed.focal)
+        for old in (root / CACHE).glob(earlier):
             if old != cached:
                 old.unlink(missing_ok=True)
         _write(cached, data)
@@ -460,23 +494,36 @@ def render_sizes(root: Path, plan: ImagePlan) -> None:
 
 
 def save_photo(root: Path, plan: ImagePlan, data: bytes) -> str:
-    """Validate, clean and store an upload as the scene's photo, then make its sizes. Returns the new revision."""
+    """Validate, clean and store an upload as the scene's photo, then make its sizes. Returns the new revision.
+
+    The scene's first photo is set aside as its preset. Later ones are replaced.
+    """
     clean, ext = clean_image(data)
-    delete_photo(root, plan.name)
     path = root / ORIGINALS / f"{file_stem(plan.name)}{ext}"
-    _write(path, clean)
+
+    # The new file is on disk before the old one moves, so a failed write changes nothing.
+
+    fresh = path.with_name(f"{path.name}.new")
+    _write(fresh, clean)
+    first = find_photo(root, plan.name)
+    if first is not None and find_photo(root, plan.name, PRESETS) is None:
+        (root / PRESETS).mkdir(parents=True, exist_ok=True)
+        os.replace(first, root / PRESETS / first.name)
+    _drop(root, plan.name, ORIGINALS)
+    clear_cache(root, plan.name)
+    os.replace(fresh, path)
     render_sizes(root, plan)
     return revision(plan, photo_stamp(path))
 
 
 def list_images(root: Path, catalogue: Catalogue) -> dict[str, dict[str, object]]:
-    """Per known scene: whether it has a photo, its art type and its revision."""
-    stamps = photo_stamps(root)
+    """Per known scene: whether it has a photo, whether an older one is set aside, its art type and its revision."""
+    stamps, presets = photo_stamps(root), photo_stamps(root, PRESETS)
     out = {}
     for name in known_scenes(catalogue):
         plan = plan_for(catalogue, name)
         stamp = stamps.get(file_stem(name))
-        out[name] = {"photo": stamp is not None, "type": plan.type, "revision": revision(plan, stamp)}  # type: ignore[arg-type]
+        out[name] = {"photo": stamp is not None, "preset": file_stem(name) in presets, "type": plan.type, "revision": revision(plan, stamp)}  # type: ignore[arg-type]
     return out
 
 

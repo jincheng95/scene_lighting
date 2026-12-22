@@ -1,5 +1,6 @@
-// Defaults: the catalogue's `defaults` records, one at a time. Lighting
-// areas and their live state have their own view.
+// Defaults: the catalogue's `defaults` records, one at a time. `only` shows one
+// record on a page of its own, and `except` leaves such records out of the row.
+// Lighting areas and their live state have their own view.
 //
 // The forms come from `defaults_help`, which the server sends with the
 // catalogue list: a title and summary per record, named sections, and per
@@ -11,6 +12,7 @@ import { button, toggleSwitch } from "../lib/controls.js";
 import { clone, deepEqual } from "../lib/diff.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
+import { entityPicker } from "../lib/ha.js";
 import { areaIcon } from "../lib/icons.js";
 import { parseServerError, validateDefaultRoles } from "../lib/scene.js";
 import { roleEditor } from "./role-editor.js";
@@ -45,13 +47,15 @@ function uncovered(record, sections) {
 }
 
 export class DefaultsView {
-  constructor(ctx) {
+  constructor(ctx, { only = "", except = [] } = {}) {
     this.ctx = ctx;
+    this.only = only;
+    this.except = except;
     this.el = h("div");
     this.key = null;
     this.jsonMode = false;
     this.problems = new Map();
-    this.folds = new Folds("defaults");
+    this.folds = new Folds(only ? `defaults.${only}` : "defaults");
   }
 
   isDirty() {
@@ -63,12 +67,13 @@ export class DefaultsView {
   }
 
   get help() {
-    return this.data.defaults_help || {};
+    const all = Object.entries(this.data.defaults_help || {});
+    return Object.fromEntries(all.filter(([key]) => (this.only ? key === this.only : !this.except.includes(key))));
   }
 
   async show(params = {}) {
     try {
-      this.data = await this.ctx.catalogue();
+      [this.data] = await Promise.all([this.ctx.catalogue(), this.ctx.pickers()]);
     } catch (err) {
       replace(this.el, errorBox(this.ctx.errorText(err)));
       return;
@@ -129,7 +134,7 @@ export class DefaultsView {
     }
     replace(
       this.el,
-      h("div", { class: "card" }, picker),
+      this.only ? null : h("div", { class: "card" }, picker),
       h(
         "div",
         { class: "card" },
@@ -225,15 +230,17 @@ export class DefaultsView {
           { "aria-label": f.label, onchange: (ev) => set(ev.target.value) },
           (f.options || []).map((o) => h("option", { value: o.value, selected: o.value === value }, o.title)),
         );
-      case "text":
       case "entity":
+        return entityPicker({ hass: this.ctx.hass(), value, domains: f.domain, label: f.label, onChange: set });
+      case "text":
+      case "service":
       case "template":
         return h("input", {
           type: "text",
-          class: "grow",
+          class: "wide",
           value: value ?? "",
           "aria-label": f.label,
-          placeholder: f.control === "entity" ? "domain.object_id" : "",
+          placeholder: f.control === "service" ? "domain.service" : "",
           oninput: (ev) => set(ev.target.value),
         });
       case "lines":
@@ -280,7 +287,26 @@ export class DefaultsView {
     this.changed();
   }
 
+  // A name another row holds is not stored, and the field returns to the stored name on leaving.
+
+  keyEvents(map, i) {
+    return {
+      oninput: (ev) => {
+        const name = ev.target.value;
+        const taken = Object.keys(map).some((k, j) => j !== i && k === name);
+        ev.target.setCustomValidity(taken ? "Another row has this name" : "");
+        if (taken) return void ev.target.reportValidity();
+        this.rebuild(map, Object.entries(map).map(([k, v], j) => [j === i ? name : k, v]));
+      },
+      onblur: (ev) => {
+        ev.target.value = Object.keys(map)[i] ?? "";
+        ev.target.setCustomValidity("");
+      },
+    };
+  }
+
   mapEditor(map, f, at) {
+    if (f.value === "entity") return this.entityMap(map, f);
     const numeric = f.value === "number";
     const rows = Object.entries(map);
     return h(
@@ -304,7 +330,7 @@ export class DefaultsView {
                   type: "text",
                   value: k,
                   "aria-label": `${f.key_label || "Key"} ${i + 1}`,
-                  oninput: (ev) => this.rebuild(map, Object.entries(map).map(([kk, vv], j) => (j === i ? [ev.target.value, vv] : [kk, vv]))),
+                  ...this.keyEvents(map, i),
                 }),
               ),
               h(
@@ -323,6 +349,37 @@ export class DefaultsView {
         let n = 1;
         while (`new_${n}` in map) n++;
         map[`new_${n}`] = numeric ? 0 : "";
+        this.changed();
+        this.render();
+      }, "small"),
+    );
+  }
+
+  // Name to entity. Each row wraps, so the picker keeps the full width on a phone.
+
+  entityMap(map, f) {
+    const rows = Object.entries(map);
+    return h(
+      "div",
+      null,
+      rows.map(([k, v], i) =>
+        h(
+          "div",
+          { class: "row entity-row" },
+          h("input", {
+            type: "text",
+            value: k,
+            "aria-label": `${f.key_label} ${i + 1}`,
+            ...this.keyEvents(map, i),
+          }),
+          entityPicker({ hass: this.ctx.hass(), value: v, domains: f.domain, label: `${k} ${f.value_label}`, onChange: (id) => ((map[Object.keys(map)[i]] = id), this.changed()) }),
+          button("Remove", () => (this.rebuild(map, Object.entries(map).filter((_, j) => j !== i)), this.render()), "small"),
+        ),
+      ),
+      button("Add row", () => {
+        let n = 1;
+        while (`new_${n}` in map) n++;
+        map[`new_${n}`] = "";
         this.changed();
         this.render();
       }, "small"),
@@ -353,7 +410,7 @@ export class DefaultsView {
                   type: "text",
                   value: scene,
                   "aria-label": `Scene ${i + 1}`,
-                  oninput: (ev) => this.rebuild(map, Object.entries(map).map(([k, v], j) => (j === i ? [ev.target.value, v] : [k, v]))),
+                  ...this.keyEvents(map, i),
                 }),
               ),
               BOUND_COLUMNS.map(([key, title]) =>
@@ -393,7 +450,7 @@ export class DefaultsView {
               type: "text",
               value: area,
               "aria-label": `Area ${i + 1}`,
-              oninput: (ev) => this.rebuild(map, Object.entries(map).map(([k, v], j) => (j === i ? [ev.target.value, v] : [k, v]))),
+              ...this.keyEvents(map, i),
             }),
             button("Remove area", () => (this.rebuild(map, Object.entries(map).filter((_, j) => j !== i)), this.render()), "small"),
           ),

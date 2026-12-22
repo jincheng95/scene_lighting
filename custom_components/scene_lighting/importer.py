@@ -319,8 +319,7 @@ _HELPER_SLUG = re.compile(r"\{\{\s*helper_slug\s*\}\}")
 def import_sleep(level_enforcer: Mapping[str, Any]) -> dict[str, Any]:
     """The `sleep` defaults record from the Sleep manual-toggle level enforcer.
 
-    The helper templates and their slug map come from its variables step; the
-    covered lights are its trigger list.
+    The helper templates and their slug map come from its variables step.
     """
     block = _variables_with(level_enforcer.get("actions"), "helper_slug", "scene_helper", "mood_helper")
     slugs = ast.literal_eval(_one(re.compile(_MAP), block["helper_slug"], "the helper slug map").group(1))
@@ -329,20 +328,11 @@ def import_sleep(level_enforcer: Mapping[str, Any]) -> dict[str, Any]:
         if not _HELPER_SLUG.search(block[name]):
             raise ImportFailed(f"cannot find the slug in {name}")
         helpers[name] = _HELPER_SLUG.sub("{slug}", block[name])
-    lights = [
-        entity
-        for trigger in level_enforcer.get("triggers") or []
-        if trigger.get("from") == "off" and trigger.get("to") == "on"
-        for entity in ([trigger["entity_id"]] if isinstance(trigger.get("entity_id"), str) else trigger.get("entity_id") or [])
-    ]
-    if not lights:
-        raise ImportFailed("cannot find the enforcer's light list")
     return {
         "keep_dark_lights_dark_on_entry": True,
         "enforce_baseline_on_turn_on": True,
         **helpers,
         "helper_slug_aliases": slugs,
-        "lights": lights,
     }
 
 

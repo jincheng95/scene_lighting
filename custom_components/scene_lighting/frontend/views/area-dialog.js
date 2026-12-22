@@ -3,10 +3,11 @@
 // from `areas/suggest`, Magic Areas entities first. Saving writes the record
 // to the catalogue; the integration then creates the area's entities.
 
-import { button, datalist, textInput, toggleSwitch } from "../lib/controls.js";
+import { button, iconButton, textInput, toggleSwitch } from "../lib/controls.js";
 import { areaProblems, areaRecord, keyFromName, ownedZones } from "../lib/areas.js";
 import { deepEqual } from "../lib/diff.js";
 import { errorBox, field, h, replace } from "../lib/dom.js";
+import { entityName, entityPicker } from "../lib/ha.js";
 import { areaIcon } from "../lib/icons.js";
 
 export class AreaDialog {
@@ -27,7 +28,7 @@ export class AreaDialog {
   async show(params = {}) {
     replace(this.el, h("div", { class: "loading" }, "Loading…"));
     try {
-      this.catalogue = await this.ctx.catalogue();
+      [this.catalogue] = await Promise.all([this.ctx.catalogue(), this.ctx.pickers()]);
       this.haAreas = await this.loadHaAreas();
     } catch (err) {
       replace(this.el, errorBox(this.ctx.errorText(err)));
@@ -160,21 +161,33 @@ export class AreaDialog {
     this.refresh();
   }
 
+  // The sensors in use, and a button for each one found in the area that is not.
+
   sensorFields(zone) {
-    const form = this.form;
+    const { presence, lux } = this.form;
     const found = this.suggested[zone] || { presence: [], lux: [] };
+    const hass = this.ctx.hass();
     const changed = () => ((this.serverError = ""), this.refresh());
-    const presenceList = `presence-${zone}`;
-    const luxList = `lux-${zone}`;
+    const current = () => (presence[zone] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    const chosen = current();
+    const offer = (ids, add) =>
+      ids.length ? h("span", { class: "row" }, ids.map((id) => iconButton("mdi:plus", entityName(hass, id), () => (add(id), changed(), this.render()), "", { title: id }))) : null;
+    const block = (label, picker, help, more) => h("div", { class: "field" }, h("span", { class: "field-label" }, label), picker, h("span", { class: "help" }, help), more);
     return h(
       "div",
-      { class: "row top zone-sensors" },
-      field(
+      { class: "zone-sensors" },
+      block(
         "Presence",
-        h("span", null, textInput(form.presence[zone] || "", (v) => ((form.presence[zone] = v), changed()), { list: presenceList, class: "wide", placeholder: "binary_sensor…" }), datalist(presenceList, found.presence)),
-        "Several sensors take commas between them.",
+        entityPicker({ hass, value: chosen, domains: ["binary_sensor"], multiple: true, label: "Presence", onChange: (ids) => ((presence[zone] = ids.join(", ")), changed()) }),
+        "The keep overrides end once all of these read off.",
+        offer(found.presence.filter((id) => !chosen.includes(id)), (id) => (presence[zone] = [...new Set([...current(), id])].join(", "))),
       ),
-      field("Illuminance", h("span", null, textInput(form.lux[zone] || "", (v) => ((form.lux[zone] = v), changed()), { list: luxList, class: "wide", placeholder: "sensor…" }), datalist(luxList, found.lux)), "Empty counts as always dark."),
+      block(
+        "Illuminance",
+        entityPicker({ hass, value: lux[zone] || "", domains: ["sensor"], label: "Illuminance", onChange: (id) => ((lux[zone] = id), changed()) }),
+        "Empty counts as always dark.",
+        lux[zone] ? null : offer(found.lux, (id) => (lux[zone] = id)),
+      ),
     );
   }
 

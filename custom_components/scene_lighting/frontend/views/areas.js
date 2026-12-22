@@ -123,7 +123,7 @@ export class AreasView {
           extras.length ? toggleSwitch(this.showPlain, (on) => (this.setPlain(on), this.render()), `Areas with no scenes (${extras.length})`) : null,
           this.folds.controls(),
         ),
-        h("p", { class: "muted" }, "Seasons, mood icons and abstract art are under Settings, House."),
+        h("p", { class: "muted" }, "Seasons, mood icons and abstract art are in the Scenes tab."),
       ),
       sections.length ? null : h("div", { class: "card muted" }, "No lighting area is declared yet."),
       sections.map((g) => [

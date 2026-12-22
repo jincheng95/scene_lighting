@@ -62,7 +62,7 @@ Every service is listed with its fields under **Developer tools → Actions**, d
 - A call with a level, colour or effect passes unchanged. A `transition` rides along.
 - The integration's own calls and calls during a running paint pass unchanged.
 - A call that names several lights is split. Taken lights get their own calls first, then the rest go on in one call.
-- A light switched on at the device never reaches the wrapper. The Sleep baseline listener keeps running and corrects the lights it lists.
+- A light switched on at the device never reaches the wrapper. The Sleep baseline listener keeps running and corrects every light the area's scenes paint.
 - An off paint under Sleep sets the Sleep level only on lit lights that stay on. Without the switch it also sets it on lit lights about to go dark, so that a later plain turn-on comes up dim; that shows as a warm flash before the lights go off.
 - Home Assistant has no public hook for this. The integration replaces the registered `light.turn_on` and `light.toggle` handlers and restores them on unload. An error while planning sends the call on unchanged, and an error while painting one light sends that light a plain turn-on.
 

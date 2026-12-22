@@ -31,7 +31,7 @@ from .catalogue.yaml_io import is_empty
 from .const import COMPUTED_MOODS, DOMAIN, SECTION_SCENES, SECTIONS
 from .decisions import decision_log
 from .image_http import image_root, prerender
-from .images import NAMED, SIZES, VARIANTS, ImagePlan, art_svg, delete_photo, import_folder, list_images, plan_for, rename_photo
+from .images import NAMED, SIZES, VARIANTS, ImagePlan, art_svg, delete_photo, import_folder, list_images, plan_for, remove_photo, rename_photo
 from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, bound_pairs, entity_labels, label_classes, label_groups, label_state, profile_from_hass, relabel
 from .light_facts import ABILITIES, MAGIC_AREAS, area_of, is_group, light_facts
 from .light_groups import STANDING_KEYS, GroupError, create_custom, delete_custom, read_groups, set_standing, update_custom
@@ -794,7 +794,7 @@ async def ws_playlists_play(hass: HomeAssistant, connection: websocket_api.Activ
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_images_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Per scene: whether it has a photo, its art type and its revision. Also the sizes, variants and art types."""
+    """Per scene: whether it has a photo, whether an older one is set aside, its art type and its revision. Also the sizes, variants and art types."""
     if (store := _store(hass, connection, msg)) is None:
         return
     images = await hass.async_add_executor_job(list_images, image_root(hass), store.catalogue)
@@ -808,10 +808,10 @@ async def ws_images_list(hass: HomeAssistant, connection: websocket_api.ActiveCo
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_images_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Remove a scene's photo. The scene then serves abstract art."""
+    """Remove a scene's photo. The scene then serves the photo it replaced, or abstract art."""
     if _store(hass, connection, msg) is None:
         return
-    removed = await hass.async_add_executor_job(delete_photo, image_root(hass), msg["scene"])
+    removed = await hass.async_add_executor_job(remove_photo, image_root(hass), msg["scene"])
     connection.send_result(msg["id"], {"removed": removed})
 
 

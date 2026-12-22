@@ -8,6 +8,7 @@ import { button, linkChip } from "../lib/controls.js";
 import { debounce, field, h, replace } from "../lib/dom.js";
 import {
   UPLOAD_TYPES,
+  VARIANTS,
   focalFromPercent,
   focalFromPoint,
   focalLabel,
@@ -87,6 +88,13 @@ export class ImageCard {
     return h("span", { class: cls, "aria-hidden": "true" }, img);
   }
 
+  // The photo the scene had first, as `?variant=preset` serves it.
+
+  presetThumb() {
+    const src = this.host.ctx.api.imageUrl("thumb", this.host.name, this.info.revision, { variant: VARIANTS.PRESET });
+    return h("span", { class: "thumb crop", "aria-hidden": "true" }, h("img", { src, alt: "", decoding: "async" }));
+  }
+
   render() {
     const photo = this.info?.photo;
     const art = h("span", { class: photo ? "thumb crop" : "hero-box", "aria-hidden": "true" }, h("img", { alt: "", decoding: "async", "data-art": "", src: this.art.url || null }));
@@ -99,13 +107,14 @@ export class ImageCard {
         "div",
         { class: "row image-previews" },
         photo ? [labelled(this.crop("hero-box"), "Banner"), labelled(this.crop("thumb crop"), "Thumbnail")] : null,
+        this.info?.preset ? labelled(this.presetThumb(), "Before it was replaced") : null,
         labelled(art, photo ? "Abstract" : "Abstract, shown until the scene has a photo"),
       ),
       h(
         "div",
         { class: "row" },
         h("span", { class: "muted" }, this.mood ? `The ${this.mood} mood draws its abstract art as ${type}.` : `A scene in no mood draws its abstract art as ${type}.`),
-        this.mood ? linkChip("Moods", () => this.host.ctx.open("house", { mood: this.mood })) : null,
+        this.mood ? linkChip("Moods", () => this.host.ctx.open("moods", { mood: this.mood })) : null,
       ),
       this.photoSection(),
     );
@@ -128,7 +137,7 @@ export class ImageCard {
         { class: "row" },
         input,
         button(info?.photo ? "Replace photo" : "Upload photo", () => input.click(), "", { disabled: this.uploading }),
-        info?.photo ? button("Remove photo", () => this.remove(), "danger", { disabled: this.uploading }) : null,
+        info?.photo ? button(info.preset ? "Bring back the old photo" : "Remove photo", () => this.remove(), "danger", { disabled: this.uploading }) : null,
         this.progressEl,
       ),
       this.errorEl,
@@ -208,7 +217,8 @@ export class ImageCard {
   }
 
   async remove() {
-    if (!window.confirm(`Remove the photo of ${this.host.name}? The scene shows abstract art instead.`)) return;
+    const next = this.info?.preset ? "The old photo takes its place and keeps this focal point, so check its crop." : "The scene shows abstract art instead.";
+    if (!window.confirm(`Remove the photo of ${this.host.name}? ${next}`)) return;
     try {
       await this.host.ctx.api.deleteImage(this.host.name);
     } catch (err) {

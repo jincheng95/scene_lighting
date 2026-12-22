@@ -10,9 +10,10 @@ Controls:
 
 - `switch`, `number`, `text`: one value
 - `select`: one of `options` [{value, title}]
-- `entity`: one entity id; `template`: an entity id with a placeholder
+- `entity`: one entity id, picked from the `domain` list when one is given
+- `service`: one service id; `template`: an entity id with a placeholder
 - `lines`: a list of strings, one per line
-- `map`: key to value rows; `value` says `text` or `number`
+- `map`: key to value rows; `value` says `text`, `number` or `entity`
 - `bounds`: scene to four limits; `area_bounds`: area to a `bounds` table
 - `roles`: the WLED role editor; `json`: nested data as JSON text
 
@@ -64,8 +65,8 @@ def _bound_fields(prefix: str, control: str, help_text: str, **extra: Any) -> li
 
 DEFAULTS_HELP: dict[str, dict[str, Any]] = {
     "wled_roles": {
-        "title": "Default WLED looks",
-        "summary": "The look each WLED segment role takes when a scene has no role map of its own, or leaves a role out. All three roles must stay set.",
+        "title": "WLED effects",
+        "summary": "The effect each WLED segment role runs when a scene has no role map of its own, or leaves a role out. All three roles must stay set.",
         "sections": [
             _section(
                 "Roles",
@@ -80,7 +81,7 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             _section(
                 "Sun",
                 [
-                    _f("sun_position_entity", "entity", "Sun position sensor", "A sensor from -1 at night to 1 at midday. It drives the adaptive curve."),
+                    _f("sun_position_entity", "entity", "Sun position sensor", "A sensor from -1 at night to 1 at midday. It drives the adaptive curve.", domain=["sensor"]),
                     _f("sun_position_default", "number", "Position when the sensor has no value", "Used while the sensor is unavailable.", min=-1, max=1, step=0.1),
                 ],
             ),
@@ -100,7 +101,7 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                 ADVANCED,
                 [
                     *_bound_fields("area_helpers", "template", "A per-area helper. {slug} stands for the area. It wins over the house-wide helper."),
-                    *_bound_fields("global_helpers", "entity", "The house-wide helper, read when the area has none."),
+                    *_bound_fields("global_helpers", "entity", "The house-wide helper, read when the area has none.", domain=["input_number", "number"]),
                     _f(
                         "helper_slug_aliases",
                         "map",
@@ -133,14 +134,10 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                         "enforce_baseline_on_turn_on",
                         "switch",
                         "Hold lights at the Sleep level",
-                        "A listed light switched on by hand during Sleep is set straight to the Sleep level.",
+                        "In an area on Sleep, a light switched on at the device or at a set brightness goes straight to the Sleep level. It covers every light the area's scenes paint. Lights labelled as not automatic, and changes a WLED device makes itself, are left alone.",
                     ),
                     _f("startup_grace", "number", "Start-up grace", "After Home Assistant starts, hand turn-ons are left alone for this long.", min=0, max=600, step=1, unit="s"),
                 ],
-            ),
-            _section(
-                "Lights held at the Sleep level",
-                [_f("lights", "lines", "Lights", "One light entity id per line. Only these lights are held at the Sleep level.")],
             ),
             _section(
                 ADVANCED,
@@ -223,11 +220,11 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
         ],
     },
     "area_state": {
-        "title": "Moods, scenes and the randomizer",
-        "summary": "How the randomizer picks a mood and scene, and how each area's mood and scene selects and the scene browser are wired.",
+        "title": "Randomizer",
+        "summary": "How the randomizer picks a mood and scene. Advanced wiring also names each area's mood and scene selects and the scene browser's helpers.",
         "sections": [
             _section(
-                "Randomizer",
+                "Moods",
                 [
                     _f("randomizer.base_moods", "lines", "Moods to pick from", "One mood per line. A mood the catalogue lacks is skipped."),
                     _f(
@@ -235,9 +232,10 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                         "map",
                         "Seasonal moods",
                         "A mood joins the pool while its switch is on.",
-                        value="text",
+                        value="entity",
+                        domain=["input_boolean", "switch", "binary_sensor"],
                         key_label="Mood",
-                        value_label="Switch entity id",
+                        value_label="Switch",
                     ),
                     _f("randomizer.neutral_moods", "lines", "Neutral moods", "One mood per line. A colourful pick leaves these out."),
                 ],
@@ -290,7 +288,7 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             _section(
                 ADVANCED,
                 [
-                    _f("randomizer.sun_sensor", "entity", "Sun position sensor", "The sensor time fit reads, from -1 to 1."),
+                    _f("randomizer.sun_sensor", "entity", "Sun position sensor", "The sensor time fit reads, from -1 to 1.", domain=["sensor"]),
                     _f("areas", "json", "Area helpers", "Per area: the mood and scene selects, and the keep_off and keep_on switches a hand pick clears."),
                     _f("blank_option", "text", "Blank scene option", "The option the options manager writes while it refills the scene list."),
                     _f("handshake_timeout", "number", "Handshake wait", "How long a mood change waits for the scene list to refill.", min=0, max=3600, step=1, unit="s"),
@@ -298,14 +296,14 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                     _f("tracker", "template", "Area tracker", "The tracker the override toggle reads. {slug} stands for the area."),
                     _f("tracker_fresh_seconds", "number", "Tracker freshness", "A tracker younger than this is trusted over the light's own state.", min=0, max=3600, step=1, unit="s"),
                     _f("default_suffix", "text", "Default mood and scene", "Used when a tracker holds no mood and scene, written as Mood:Scene."),
-                    _f("routes.set_area_mood_scene", "entity", "Set mood and scene", "The service the other steps call to set an area's mood and scene."),
-                    _f("routes.randomize_area_scene", "entity", "Randomize", "The service the scene browser calls to randomize an area."),
-                    _f("routes.scene_browser_apply", "entity", "Scene browser apply", "The service a favourite pick calls."),
+                    _f("routes.set_area_mood_scene", "service", "Set mood and scene", "The service the other steps call to set an area's mood and scene."),
+                    _f("routes.randomize_area_scene", "service", "Randomize", "The service the scene browser calls to randomize an area."),
+                    _f("routes.scene_browser_apply", "service", "Scene browser apply", "The service a favourite pick calls."),
                     _f("browser.areas", "json", "Scene browser areas", "Each row pairs a scene browser switch with the area it targets."),
                     _f("browser.popup", "template", "Pop-up switch", "{view} stands for the dashboard surface."),
                     _f("browser.target", "template", "Pop-up target select", "Names the area a pop-up targets. {view} stands for the surface."),
                     _f("browser.default_view", "text", "Default surface", "The surface used when a call names none."),
-                    _f("browser.randomize_targets", "map", "Randomize targets", "Surface, then the select naming the area it randomizes.", value="text", key_label="Surface", value_label="Select entity id"),
+                    _f("browser.randomize_targets", "map", "Randomize targets", "Surface, then the select naming the area it randomizes.", value="entity", domain=["input_select", "select"], key_label="Surface", value_label="Select"),
                     _f("browser.occupied", "json", "Occupied areas", "Each row turns a scene browser switch on while any of its presence sensors is on."),
                 ],
                 help_text=ADVANCED_HELP,
@@ -345,16 +343,16 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             _section(
                 ADVANCED,
                 [
-                    _f("helpers.dynamic_scenes", "entity", "Dynamic scenes switch", "While it is on, a scene paint starts the dynamic scene loop."),
-                    _f("helpers.dynamic_interval", "entity", "Dynamic scene interval", "A number helper with the loop's interval; 60 when it has no value."),
-                    _f("helpers.external_preset_change", "entity", "External preset stamp", "The WLED sync automation stamps it when a device preset changes outside Home Assistant. A scene paint then leaves the device alone."),
-                    _f("helpers.ha_preset_requests", "entity", "Preset request ledger", "Records the device presets Home Assistant asked for, newest five kept."),
-                    _f("helpers.exact_preset_active", "entity", "Exact-preset lights", "Lists the lights now showing their own device preset."),
-                    _f("scripts.paint_adaptive_lighting", "entity", "Adaptive paint step", "The service each paint step calls. The seed names the live scripts, so shims and script modes keep working."),
-                    _f("scripts.apply_scene_preset_body", "entity", "Scene paint step", "The service that paints a scene."),
-                    _f("scripts.apply_wled_area", "entity", "WLED segment step", "The service that paints WLED segments by role."),
-                    _f("scripts.wled_exact_preset_release", "entity", "Exact-preset release step", "The service that returns exact-preset lights to Solid."),
-                    _f("scripts.start_dynamic_scene_async", "entity", "Dynamic scene step", "The service that starts the dynamic scene loop."),
+                    _f("helpers.dynamic_scenes", "entity", "Dynamic scenes switch", "While it is on, a scene paint starts the dynamic scene loop.", domain=["input_boolean", "switch"]),
+                    _f("helpers.dynamic_interval", "entity", "Dynamic scene interval", "A number helper with the loop's interval; 60 when it has no value.", domain=["input_number", "number"]),
+                    _f("helpers.external_preset_change", "entity", "External preset stamp", "The WLED sync automation stamps it when a device preset changes outside Home Assistant. A scene paint then leaves the device alone.", domain=["input_text", "text"]),
+                    _f("helpers.ha_preset_requests", "entity", "Preset request ledger", "Records the device presets Home Assistant asked for, newest five kept.", domain=["input_text", "text"]),
+                    _f("helpers.exact_preset_active", "entity", "Exact-preset lights", "Lists the lights now showing their own device preset.", domain=["input_text", "text"]),
+                    _f("scripts.paint_adaptive_lighting", "service", "Adaptive paint step", "The service each paint step calls. The seed names the live scripts, so shims and script modes keep working."),
+                    _f("scripts.apply_scene_preset_body", "service", "Scene paint step", "The service that paints a scene."),
+                    _f("scripts.apply_wled_area", "service", "WLED segment step", "The service that paints WLED segments by role."),
+                    _f("scripts.wled_exact_preset_release", "service", "Exact-preset release step", "The service that returns exact-preset lights to Solid."),
+                    _f("scripts.start_dynamic_scene_async", "service", "Dynamic scene step", "The service that starts the dynamic scene loop."),
                     _f("verify_logger", "text", "Verify logger", "The logger name for the warning when an off leaves lights on."),
                 ],
                 help_text=ADVANCED_HELP,

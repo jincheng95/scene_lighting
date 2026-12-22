@@ -9,7 +9,7 @@ export class GroupView {
     this.parts = parts;
     this.part = parts[0].id;
     this.views = {};
-    this.bar = h("div", { class: "segments", role: "group", "aria-label": "Section" });
+    this.bar = h("div", { class: "segments wrap", role: "group", "aria-label": "Section" });
     this.body = h("div");
     this.el = h("div", null, this.bar, this.body);
   }
@@ -43,7 +43,7 @@ export class GroupView {
       ),
     );
     const spec = this.parts.find((p) => p.id === this.part);
-    if (!this.views[spec.id]) this.views[spec.id] = new spec.View(this.ctx);
+    if (!this.views[spec.id]) this.views[spec.id] = new spec.View(this.ctx, spec.options);
     const view = this.views[spec.id];
     replace(this.body, view.el);
     await view.show(rest);

@@ -8,14 +8,18 @@ live section whole, and sections it does not find stay as they are.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 from typing import Any
 
 import yaml
 
-from ..const import SECTION_DEFAULTS, SECTIONS
+from ..const import SECTION_DEFAULTS, SECTIONS, STORAGE_MINOR_VERSION, STORAGE_VERSION
 from .schema import Catalogue, CatalogueError, Defaults, parse_section
 
-HEADER = "# Scene Lighting catalogue, section {section}. Generated; edit in the panel or re-import.\n"
+# The header names the storage layout. A generated file without one predates layout 1.2.
+
+HEADER = "# Scene Lighting catalogue, section {section}, layout {major}.{minor}. Generated; edit in the panel or re-import.\n"
+_LAYOUT = re.compile(r"^# Scene Lighting catalogue, section \w+, layout \d+\.\d+\.", re.MULTILINE)
 
 
 class _Dumper(yaml.SafeDumper):
@@ -35,12 +39,17 @@ _Dumper.add_representer(list, _represent_list)
 def dump_section(section: str, data: Any) -> str:
     """One section as YAML text, with a header comment."""
     body = yaml.dump({section: data}, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=120, default_flow_style=False)
-    return HEADER.format(section=section) + body
+    return HEADER.format(section=section, major=STORAGE_VERSION, minor=STORAGE_MINOR_VERSION) + body
 
 
 def export_files(catalogue: Catalogue) -> dict[str, str]:
     """`{<section>.yaml: text}` for every section."""
     return {f"{section}.yaml": dump_section(section, catalogue.section_dict(section)) for section in SECTIONS}
+
+
+def is_old(files: Mapping[str, str]) -> bool:
+    """Whether a generated export among the files predates the layout header. Hand-written files count as current."""
+    return any("# Scene Lighting catalogue, section" in text and not _LAYOUT.search(text) for text in files.values())
 
 
 def parse_files(files: Mapping[str, str]) -> dict[str, Any]:

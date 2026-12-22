@@ -18,7 +18,7 @@ export function imagePath(size, scene, revision, query = {}) {
   return params.size ? `${path}?${params}` : path;
 }
 
-export const typeTitle = (type) => type.charAt(0).toUpperCase() + type.slice(1);
+export const typeTitle = (type) => type.charAt(0).toUpperCase() + type.slice(1).replaceAll("_", " ");
 
 // The abstract type a mood draws: its own, else the built-in one for its
 // name. `images` is the answer of `images/list`.

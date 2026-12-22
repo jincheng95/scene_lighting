@@ -127,13 +127,12 @@ class Refs:
             for name in WLED_TEXTS:
                 refs.slots.append(Slot(WLED, name=name))
                 refs._twin(defaults.pipeline.helpers[name], Slot(WLED, name=name))
-        if defaults.area_state is not None:
-            for mood, toggle in defaults.area_state.randomizer.get("seasonal", {}).items():
-                refs.slots.append(Slot(SEASON, name=mood))
-                refs._twin(toggle, Slot(SEASON, name=mood))
+        toggles = defaults.area_state.randomizer["seasonal"] if defaults.area_state is not None else {}
         for mood, record in catalogue.moods.items():
-            if record.seasonal and Slot(SEASON, name=mood) not in refs.slots:
+            if record.seasonal:
                 refs.slots.append(Slot(SEASON, name=mood))
+                if mood in toggles:
+                    refs._twin(toggles[mood], Slot(SEASON, name=mood))
         return refs
 
     def _alias(self, entity_id: Any, slot: Slot) -> None:

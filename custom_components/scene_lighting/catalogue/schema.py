@@ -13,10 +13,10 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
-from ..art import TYPES
+from ..art import RETIRED_TYPES, TYPES
 from ..colour import DEFAULT_GAMMA, DEFAULT_GREEN_GAIN
 from ..const import (
-    BACKEND_HELPERS,
+    BACKEND_ENTITIES,
     BACKENDS,
     COMPUTED_MOODS,
     ROLES,
@@ -132,6 +132,7 @@ class Mood:
         if icon is not None:
             _str(icon, f"{path}.icon")
         art = raw.get("art")
+        art = RETIRED_TYPES.get(art, art) if isinstance(art, str) else art
         if art is not None and art not in TYPES:
             raise CatalogueError(f"{path}.art", f"expected one of {', '.join(TYPES)}, got {art!r}")
         seasonal = raw.get("seasonal", False)
@@ -781,8 +782,11 @@ class AreaStateSettings:
     - `keep_on_pattern` and `tracker` derive an area's tracker from its
       keep_on boolean through the `{slug}` placeholder.
     - `routes` name the services the area state steps call each other through.
-    - `randomizer` holds the mood order, seasonal toggles, neutral moods,
-      perceived-brightness map and the time-fit settings.
+    - `randomizer` holds the mood order, neutral moods, perceived-brightness
+      map and the time-fit settings. Its `seasonal` map only names the helper
+      behind each season under `helpers` and `mirror`; the mood record says
+      which moods are seasonal. Its `sun_sensor` serves a catalogue with no
+      `adaptive` record.
     - `browser` holds the scene browser area toggles, the per-surface helper
       templates, the randomize targets and the presence behind each toggle.
     """
@@ -922,7 +926,7 @@ class StateSettings:
       comes up as its area's scene expects.
     """
 
-    backend: str = BACKEND_HELPERS
+    backend: str = BACKEND_ENTITIES
     keep_expiry_minutes: int = 180
     keep_off_vacancy_minutes: int = 3
     keep_on_vacancy_minutes: int = 15
@@ -935,7 +939,7 @@ class StateSettings:
     def from_dict(cls, raw: Any, path: str) -> StateSettings:
         raw = _mapping(raw, path)
         _no_extra(raw, cls.FIELDS, path)
-        backend = raw.get("backend", BACKEND_HELPERS)
+        backend = raw.get("backend", BACKEND_ENTITIES)
         if backend not in BACKENDS:
             raise CatalogueError(f"{path}.backend", f"expected one of {', '.join(BACKENDS)}, got {backend!r}")
         return cls(
@@ -984,6 +988,13 @@ class Defaults:
     @property
     def sleep_or_default(self) -> SleepSettings:
         return self.sleep if self.sleep is not None else SleepSettings()
+
+    @property
+    def sun_entity(self) -> str:
+        """The one sun position sensor the painters and the randomizer read, or ''."""
+        if self.adaptive is not None:
+            return self.adaptive.sun_position_entity
+        return self.area_state.randomizer["sun_sensor"] if self.area_state is not None else ""
 
     @property
     def state_or_default(self) -> StateSettings:

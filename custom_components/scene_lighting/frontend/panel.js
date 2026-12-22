@@ -29,9 +29,10 @@ const MENU_PATH = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z";
 // mdi:close
 const CLOSE_PATH = "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z";
 
-// The records with a part of their own in Settings. Defaults holds the rest.
+// The entries with a part of their own in Settings. Defaults holds the rest.
 
-const OWN_PART = ["area_state", "sleep", "wled_roles"];
+const ADAPTIVE = ["adaptive", "scene_limits", "lut"];
+const OWN_PART = [...ADAPTIVE, "area_state", "sleep", "wled_roles"];
 
 // A tab is one view, or a group of parts behind segments. `options` go to a part's view.
 
@@ -60,9 +61,10 @@ const TABS = [
     id: "settings",
     title: "Settings",
     parts: [
-      { id: "randomizer", title: "Randomizer", View: DefaultsView, options: { only: "area_state" } },
-      { id: "sleep", title: "Sleep", View: DefaultsView, options: { only: "sleep" } },
-      { id: "wled-effects", title: "WLED effects", View: DefaultsView, options: { only: "wled_roles" } },
+      { id: "adaptive", title: "Adaptive", View: DefaultsView, options: { only: ADAPTIVE } },
+      { id: "sleep", title: "Sleep", View: DefaultsView, options: { only: ["sleep"] } },
+      { id: "randomizer", title: "Randomizer", View: DefaultsView, options: { only: ["area_state"] } },
+      { id: "wled-effects", title: "WLED effects", View: DefaultsView, options: { only: ["wled_roles"] } },
       { id: "defaults", title: "Defaults", View: DefaultsView, options: { except: OWN_PART } },
       { id: "house", title: "House", View: HouseView },
       { id: "transfer", title: "Import / export", View: TransferView },

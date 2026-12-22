@@ -29,7 +29,7 @@ import tempfile
 import threading
 import unicodedata
 
-from .art import ART_VERSION, DEFAULT_KELVIN, DEFAULT_TYPE, MOOD_TYPES, TYPES, kelvin_palette, render
+from .art import ART_VERSION, DEFAULT_KELVIN, DEFAULT_TYPE, MOOD_TYPES, RETIRED_TYPES, TYPES, kelvin_palette, render
 from .catalogue.schema import Catalogue, ImageSetting, computed_scenes
 from .const import MOOD_ADAPTIVE
 
@@ -132,6 +132,7 @@ def parse_request(named: str, query: Mapping[str, str]) -> ImageRequest:
     if variant not in VARIANTS:
         raise ValueError(f"variant takes {', '.join(VARIANTS)}")
     kind = query.get("type", "")
+    kind = RETIRED_TYPES.get(kind, kind)
     if kind and kind not in TYPES:
         raise ValueError(f"type takes one of {', '.join(TYPES)}")
     size, asked = NAMED[named], query.get("size", "")

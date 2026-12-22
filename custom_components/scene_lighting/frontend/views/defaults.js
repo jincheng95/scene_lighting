@@ -1,5 +1,5 @@
-// Defaults: the catalogue's `defaults` records, one at a time. `only` shows one
-// record on a page of its own, and `except` leaves such records out of the row.
+// Defaults: the catalogue's `defaults` records, one at a time. `only` lists
+// the entries a page shows, and `except` leaves out those with a page of their own.
 // Lighting areas and their live state have their own view.
 //
 // The forms come from `defaults_help`, which the server sends with the
@@ -9,6 +9,7 @@
 // The server validates every save against the schema.
 
 import { button, toggleSwitch } from "../lib/controls.js";
+import { backendOf, helpEntries, liveValue, recordOf, uncovered, visibleSections } from "../lib/defaults.js";
 import { clone, deepEqual } from "../lib/diff.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
@@ -37,17 +38,8 @@ function setPath(obj, path, value) {
   o[last] = value;
 }
 
-// Top-level keys of a record that no help field reaches.
-
-function uncovered(record, sections) {
-  const paths = sections.flatMap((s) => s.fields.map((f) => f.path));
-  if (paths.includes("")) return [];
-  const tops = new Set(paths.map((p) => p.split(".")[0]));
-  return Object.keys(record || {}).filter((k) => !tops.has(k));
-}
-
 export class DefaultsView {
-  constructor(ctx, { only = "", except = [] } = {}) {
+  constructor(ctx, { only = [], except = [] } = {}) {
     this.ctx = ctx;
     this.only = only;
     this.except = except;
@@ -55,7 +47,7 @@ export class DefaultsView {
     this.key = null;
     this.jsonMode = false;
     this.problems = new Map();
-    this.folds = new Folds(only ? `defaults.${only}` : "defaults");
+    this.folds = new Folds(only.length ? `defaults.${only[0]}` : "defaults");
   }
 
   isDirty() {
@@ -67,8 +59,13 @@ export class DefaultsView {
   }
 
   get help() {
-    const all = Object.entries(this.data.defaults_help || {});
-    return Object.fromEntries(all.filter(([key]) => (this.only ? key === this.only : !this.except.includes(key))));
+    return helpEntries(this.data.defaults_help || {}, { only: this.only, except: this.except });
+  }
+
+  // The `defaults` record the open entry edits.
+
+  get record() {
+    return recordOf(this.help, this.key);
   }
 
   async show(params = {}) {
@@ -85,7 +82,7 @@ export class DefaultsView {
 
   select(key) {
     this.key = key;
-    this.original = clone(this.data.defaults[key]) ?? null;
+    this.original = clone(this.data.defaults[this.record]) ?? null;
     this.draft = clone(this.original);
     this.problems = new Map();
     this.serverError = null;
@@ -117,8 +114,12 @@ export class DefaultsView {
       ),
     );
     this.folds.reset();
+    const whole = !spec.partial;
+    const json = whole && this.jsonMode;
     let body;
-    if (this.draft === null) {
+    if (this.draft === null && !whole) {
+      body = h("p", { class: "muted" }, `Not set yet. Fill in ${this.data.defaults_help[this.record].title} under Defaults first.`);
+    } else if (this.draft === null) {
       body = spec.blank
         ? h(
             "div",
@@ -127,20 +128,20 @@ export class DefaultsView {
             button("Start from built-in values", () => ((this.draft = clone(spec.blank)), this.render()), "primary"),
           )
         : h("div", null, h("p", { class: "muted" }, "Not set yet. Paste the record as JSON to create it."), this.jsonBox(null, (v) => (this.draft = v), "record"));
-    } else if (this.jsonMode) {
+    } else if (json) {
       body = this.jsonBox(this.draft, (v) => (this.draft = v), "record");
     } else {
       body = this.sections(spec);
     }
     replace(
       this.el,
-      this.only ? null : h("div", { class: "card" }, picker),
+      Object.keys(this.help).length > 1 ? h("div", { class: "card" }, picker) : null,
       h(
         "div",
         { class: "card" },
-        h("div", { class: "row spread" }, h("h2", { class: "grow" }, spec.title), toggleSwitch(this.jsonMode, (v) => ((this.jsonMode = v), this.render()), "Edit as JSON")),
+        h("div", { class: "row spread" }, h("h2", { class: "grow" }, spec.title), whole ? toggleSwitch(this.jsonMode, (v) => ((this.jsonMode = v), this.render()), "Edit as JSON") : null),
         h("p", null, spec.summary),
-        this.draft !== null && !this.jsonMode ? h("div", { class: "row" }, this.folds.controls()) : null,
+        this.draft !== null && !json ? h("div", { class: "row" }, this.folds.controls()) : null,
         this.bannerEl,
         body,
         h(
@@ -148,7 +149,7 @@ export class DefaultsView {
           { class: "row sticky-actions" },
           this.saveBtn,
           button("Revert", () => ((this.draft = clone(this.original)), (this.problems = new Map()), this.render())),
-          this.key === "wled_roles" ? null : button("Reset to built-in", () => this.reset(spec.title), "danger"),
+          this.key === "wled_roles" || !whole ? null : button("Reset to built-in", () => this.reset(spec.title), "danger"),
         ),
       ),
     );
@@ -156,7 +157,7 @@ export class DefaultsView {
   }
 
   sections(spec) {
-    const out = spec.sections.map((s) =>
+    const out = visibleSections(spec, backendOf(this.data.defaults)).map((s) =>
       this.folds.section({
         id: `${this.key}:${s.title}`,
         tag: "h3",
@@ -166,7 +167,7 @@ export class DefaultsView {
         body: [s.help ? h("p", { class: "muted" }, s.help) : null, s.fields.map((f) => this.fieldRow(f))],
       }),
     );
-    const rest = uncovered(this.draft, spec.sections);
+    const rest = spec.partial ? [] : uncovered(this.draft, this.data.defaults_help, this.record);
     if (rest.length) {
       out.push(
         this.folds.section({
@@ -197,16 +198,23 @@ export class DefaultsView {
   // One labelled field: its control, help and dotted path for reference.
 
   fieldRow(f) {
-    const at = f.path ? `defaults.${this.key}.${f.path}` : `defaults.${this.key}`;
+    const at = f.path ? `defaults.${this.record}.${f.path}` : `defaults.${this.record}`;
     const value = getPath(this.draft, f.path);
+    const live = h("div", { class: "live" });
+    const showLive = (id) => {
+      const now = f.live && liveValue(this.ctx.hass()?.states, id, f.live);
+      replace(live, now ? h(now.ok ? "span" : "div", { class: now.ok ? "chip" : "banner warning" }, now.text) : null);
+    };
     const set = (next) => {
       if (f.path === "") this.draft = next;
       else setPath(this.draft, f.path, next);
+      showLive(next);
       this.changed();
     };
+    showLive(value);
     const help = [f.help ? h("span", { class: "help" }, f.help) : null, h("span", { class: "field-path" }, at)];
     if (f.control === "switch") return h("div", { class: "field" }, toggleSwitch(Boolean(value), set, f.label), help);
-    return h("div", { class: "field" }, h("span", { class: "field-label" }, f.label), this.control(f, value, set, at), help);
+    return h("div", { class: "field" }, h("span", { class: "field-label" }, f.label), this.control(f, value, set, at), f.live ? live : null, help);
   }
 
   control(f, value, set, at) {
@@ -488,7 +496,7 @@ export class DefaultsView {
   async save() {
     const title = this.help[this.key]?.title || this.key;
     try {
-      const done = await this.ctx.api.setRecord("defaults", this.key, this.draft);
+      const done = await this.ctx.api.setRecord("defaults", this.record, this.draft);
       this.ctx.invalidate();
       this.data = await this.ctx.catalogue(true);
       this.original = clone(done.record);
@@ -504,9 +512,12 @@ export class DefaultsView {
   }
 
   async reset(title) {
-    if (!window.confirm(`Reset ${title} to its built-in value? The stored record goes; export first to keep a copy.`)) return;
+    const all = this.data.defaults_help;
+    const shared = Object.keys(all).filter((k) => k !== this.key && recordOf(all, k) === this.record).map((k) => all[k].title);
+    const also = shared.length ? ` ${shared.join(" and ")} ${shared.length > 1 ? "go" : "goes"} with it.` : "";
+    if (!window.confirm(`Reset ${title} to its built-in value? The stored record goes; export first to keep a copy.${also}`)) return;
     try {
-      await this.ctx.api.deleteRecord("defaults", this.key);
+      await this.ctx.api.deleteRecord("defaults", this.record);
     } catch (err) {
       this.serverError = this.ctx.errorText(err);
       this.refresh();

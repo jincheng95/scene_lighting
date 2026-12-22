@@ -17,7 +17,13 @@ Controls:
 - `bounds`: scene to four limits; `area_bounds`: area to a `bounds` table
 - `roles`: the WLED role editor; `json`: nested data as JSON text
 
-A path of "" means the whole record.
+An `entity` field with `live` shows the entity's value now, or the `missing`
+text when it has none.
+
+A path of "" means the whole record. An entry edits the record of its own
+name, or the one `record` names; a `partial` entry shows only some of that
+record's fields. A field or section with `backends` shows only while the area
+state lives in one of them. JSON editing still reaches a hidden field.
 """
 
 from __future__ import annotations
@@ -33,14 +39,21 @@ def _f(path: str, control: str, label: str, help_text: str, **extra: Any) -> dic
     return {"path": path, "control": control, "label": label, "help": help_text, **extra}
 
 
-def _section(title: str, fields: list[dict[str, Any]], *, help_text: str = "", advanced: bool = False) -> dict[str, Any]:
+def _section(title: str, fields: list[dict[str, Any]], *, help_text: str = "", advanced: bool = False, backends: tuple[str, ...] = ()) -> dict[str, Any]:
     out: dict[str, Any] = {"title": title, "fields": fields}
+    if backends:
+        out["backends"] = list(backends)
     if help_text:
         out["help"] = help_text
     if advanced:
         out["advanced"] = True
     return out
 
+
+# The backends that read the house helpers. Under `entities` a lighting area ignores the helper names.
+
+WITH_HELPERS = (BACKEND_HELPERS, BACKEND_MIRROR)
+HELPER_FIELD = {"backends": list(WITH_HELPERS)}
 
 ADVANCED = "Advanced wiring"
 ADVANCED_HELP = "Helper names, routes and alias tables that connect the integration to the house. Change them only when you rename a helper or an area."
@@ -75,33 +88,47 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
         ],
     },
     "adaptive": {
-        "title": "Adaptive brightness and colour",
-        "summary": "Adaptive paint follows the sun between a lowest and highest brightness and colour temperature. Change the fallback limits to move the house-wide range when no helper has a value.",
+        "title": "Sun and house limits",
+        "summary": "Adaptive paint follows the sun between a lowest and highest brightness and colour temperature.",
         "sections": [
             _section(
                 "Sun",
                 [
-                    _f("sun_position_entity", "entity", "Sun position sensor", "A sensor from -1 at night to 1 at midday. It drives the adaptive curve.", domain=["sensor"]),
-                    _f("sun_position_default", "number", "Position when the sensor has no value", "Used while the sensor is unavailable.", min=-1, max=1, step=0.1),
+                    _f(
+                        "sun_position_entity",
+                        "entity",
+                        "Sun position sensor",
+                        "A sensor from -1 at night to 1 at midday. It drives Adaptive paint and the randomizer's time fit.",
+                        domain=["sensor"],
+                        live={"missing": "This sensor has no value now, so Adaptive paints at the fixed position below."},
+                    ),
+                    _f("sun_position_default", "number", "Position when the sensor has no value", "Used while the sensor is unavailable. 0 is the horizon.", min=-1, max=1, step=0.1),
                 ],
             ),
             _section(
+                "House-wide limits",
+                [
+                    _f(
+                        f"global_helpers.{key}",
+                        "entity",
+                        label,
+                        "The number entity that holds this limit.",
+                        domain=["input_number", "number"],
+                        live={"unit": unit, "missing": "This entity has no value now, so the fallback below applies."},
+                    )
+                    for key, (label, unit) in _BOUND_LABELS.items()
+                ],
+                help_text="Adaptive stays within these wherever an area has no limit of its own. Set an area's own limits in the Areas tab.",
+            ),
+            _section(
                 "Fallback limits",
-                _bound_fields(
-                    "fallback",
-                    "number",
-                    "Used when neither the area's helper nor the house-wide helper has a value.",
-                    min=0,
-                    max=10000,
-                    step=1,
-                ),
+                _bound_fields("fallback", "number", "Used only while the house-wide entity above has no value.", min=0, max=10000, step=1),
                 help_text="Brightness in percent, colour temperature in Kelvin.",
             ),
             _section(
                 ADVANCED,
                 [
-                    *_bound_fields("area_helpers", "template", "A per-area helper. {slug} stands for the area. It wins over the house-wide helper."),
-                    *_bound_fields("global_helpers", "entity", "The house-wide helper, read when the area has none.", domain=["input_number", "number"]),
+                    *_bound_fields("area_helpers", "template", "A per-area helper. {slug} stands for the area. It wins over the house-wide limit."),
                     _f(
                         "helper_slug_aliases",
                         "map",
@@ -114,6 +141,27 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                 ],
                 help_text=ADVANCED_HELP,
                 advanced=True,
+                backends=WITH_HELPERS,
+            ),
+        ],
+    },
+    "scene_limits": {
+        "title": "Scene limits",
+        "summary": "The brightness and colour limits each Adaptive scene paints within.",
+        "record": "areas",
+        "partial": True,
+        "sections": [
+            _section(
+                "Adaptive scene limits",
+                [
+                    _f(
+                        "preset_bounds",
+                        "bounds",
+                        "Every area",
+                        "Brightness in percent and colour temperature in Kelvin for each Adaptive scene. 0 leaves that limit to the area, or to the house-wide limit where the area has none. A scene with no row paints within those too.",
+                    ),
+                    _f("area_preset_bounds", "area_bounds", "One area only", "Rows for one area, which replace the row above for that area and scene."),
+                ],
             ),
         ],
     },
@@ -156,30 +204,14 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                 ],
                 help_text=ADVANCED_HELP,
                 advanced=True,
+                backends=WITH_HELPERS,
             ),
         ],
     },
     "areas": {
-        "title": "Areas and scene limits",
-        "summary": "The brightness and colour limits each Adaptive scene paints within, which areas paint Sleep as a scene, and how the area painter finds each area's lights.",
+        "title": "Area painting",
+        "summary": "Which areas paint Sleep as a scene, and how the area painter finds each area's lights.",
         "sections": [
-            _section(
-                "Adaptive scene limits",
-                [
-                    _f(
-                        "preset_bounds",
-                        "bounds",
-                        "Every area",
-                        "Brightness in percent and colour temperature in Kelvin for each Adaptive scene. 0 leaves that limit to the area's helpers. A scene with no row paints at the helpers' limits.",
-                    ),
-                    _f(
-                        "area_preset_bounds",
-                        "area_bounds",
-                        "One area only",
-                        "Rows for one area, which replace the row above for that area and scene.",
-                    ),
-                ],
-            ),
             _section(
                 "Sleep",
                 [
@@ -194,8 +226,8 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             _section(
                 ADVANCED,
                 [
-                    _f("tracker", "template", "Area tracker", "A text helper that records each area's state, mood and scene. {slug} stands for the area."),
-                    _f("tracker_slug_aliases", "map", "Tracker names per area", "For an area whose tracker uses another name than its area id.", value="text", key_label="Area id", value_label="Tracker slug"),
+                    _f("tracker", "template", "Area tracker", "A text helper that records each area's state, mood and scene. {slug} stands for the area.", **HELPER_FIELD),
+                    _f("tracker_slug_aliases", "map", "Tracker names per area", "For an area whose tracker uses another name than its area id.", value="text", key_label="Area id", value_label="Tracker slug", **HELPER_FIELD),
                     _f("groups.all_lights", "template", "All-lights group", "The Magic Areas group whose members form the area's light pool."),
                     _f("groups.overhead_lights", "template", "Overhead group", "Members get the scene palette or warm white, by colour support."),
                     _f("groups.accent_lights", "template", "Accent group", "Members join the scene palette as standalone lights."),
@@ -226,16 +258,17 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             _section(
                 "Moods",
                 [
-                    _f("randomizer.base_moods", "lines", "Moods to pick from", "One mood per line. A mood the catalogue lacks is skipped."),
+                    _f("randomizer.base_moods", "lines", "Moods to pick from", "One mood per line. A mood the catalogue lacks is skipped. A seasonal mood joins by itself while it is in season, and is left out otherwise, listed here or not."),
                     _f(
                         "randomizer.seasonal",
                         "map",
-                        "Seasonal moods",
-                        "A mood joins the pool while its switch is on.",
+                        "Season helpers",
+                        "The helper that holds each seasonal mood's switch. The mood itself says whether it is seasonal.",
                         value="entity",
                         domain=["input_boolean", "switch", "binary_sensor"],
                         key_label="Mood",
                         value_label="Switch",
+                        **HELPER_FIELD,
                     ),
                     _f("randomizer.neutral_moods", "lines", "Neutral moods", "One mood per line. A colourful pick leaves these out."),
                 ],
@@ -288,10 +321,9 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             _section(
                 ADVANCED,
                 [
-                    _f("randomizer.sun_sensor", "entity", "Sun position sensor", "The sensor time fit reads, from -1 to 1.", domain=["sensor"]),
                     _f("areas", "json", "Area helpers", "Per area: the mood and scene selects, and the keep_off and keep_on switches a hand pick clears."),
-                    _f("blank_option", "text", "Blank scene option", "The option the options manager writes while it refills the scene list."),
-                    _f("handshake_timeout", "number", "Handshake wait", "How long a mood change waits for the scene list to refill.", min=0, max=3600, step=1, unit="s"),
+                    _f("blank_option", "text", "Blank scene option", "The option the options manager writes while it refills the scene list.", **HELPER_FIELD),
+                    _f("handshake_timeout", "number", "Handshake wait", "How long a mood change waits for the scene list to refill.", min=0, max=3600, step=1, unit="s", **HELPER_FIELD),
                     _f("keep_on_pattern", "template", "Keep-on switch pattern", "Finds an area's slug from its keep_on switch. {slug} stands for the area."),
                     _f("tracker", "template", "Area tracker", "The tracker the override toggle reads. {slug} stands for the area."),
                     _f("tracker_fresh_seconds", "number", "Tracker freshness", "A tracker younger than this is trusted over the light's own state.", min=0, max=3600, step=1, unit="s"),
@@ -361,8 +393,8 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
         ],
     },
     "state": {
-        "title": "Area state",
-        "summary": "Where each lighting area keeps its mood, scene, overrides and state, and how long overrides last.",
+        "title": "Overrides and turn-on",
+        "summary": "How long overrides last, and what a plain turn-on shows.",
         "sections": [
             _section(
                 "Storage",
@@ -371,7 +403,7 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                         "backend",
                         "select",
                         "State lives in",
-                        "Helpers keeps today's helper entities. Mirror adds this integration's entities and keeps both in step. Entities drops the helpers and lets the integration run override timers, seasons and the pre-sleep memory.",
+                        "Helpers keeps your helper entities. Entities drops them and lets the integration run override timers, seasons and the pre-sleep memory. Pick Mirror and save first: it copies the helpers' values. Then pick Entities. This choice goes away once you are on Entities.",
                         options=[
                             {"value": BACKEND_HELPERS, "title": "Helpers"},
                             {"value": BACKEND_MIRROR, "title": "Mirror: entities and helpers"},
@@ -379,16 +411,18 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                         ],
                     ),
                 ],
+                help_text="The room controllers end overrides until the state lives in Entities.",
+                backends=WITH_HELPERS,
             ),
             _section(
-                "Timers",
+                "Overrides",
                 [
-                    _f("keep_expiry_minutes", "number", "Override expiry", "Under Entities, a keep on or keep off override ends this long after it was set. Under Helpers and Mirror the room controllers end it.", min=1, max=10080, step=1, unit="min"),
-                    _f("keep_off_vacancy_minutes", "number", "Keep off ends after vacancy", "Under Entities, keep off ends once every presence sensor of the zone has read off this long. Under Helpers and Mirror the room controllers end it.", min=1, max=1440, step=1, unit="min"),
-                    _f("keep_on_vacancy_minutes", "number", "Keep on ends after vacancy", "Under Entities, keep on ends once every presence sensor of the zone has read off this long. Under Helpers and Mirror the room controllers end it.", min=1, max=1440, step=1, unit="min"),
-                    _f("scene_pick_timeout", "number", "Scene pick wait", "Under Entities, a mood picked alone takes its first scene after this wait. Under Helpers and Mirror the house automations pick it.", min=1, max=3600, step=1, unit="s"),
+                    _f("keep_expiry_minutes", "number", "Override expiry", "A keep on or keep off override ends this long after it was set.", min=1, max=10080, step=1, unit="min"),
+                    _f("keep_off_vacancy_minutes", "number", "Keep off ends after vacancy", "Keep off ends once every presence sensor of the zone has read off this long.", min=1, max=1440, step=1, unit="min"),
+                    _f("keep_on_vacancy_minutes", "number", "Keep on ends after vacancy", "Keep on ends once every presence sensor of the zone has read off this long.", min=1, max=1440, step=1, unit="min"),
+                    _f("scene_pick_timeout", "number", "Scene pick wait", "A mood picked alone takes its first scene after this wait.", min=1, max=3600, step=1, unit="s"),
                 ],
-                help_text="The integration runs these timers under Entities. Under Helpers and Mirror the room controllers still run them.",
+                backends=(BACKEND_ENTITIES,),
             ),
             _section(
                 "Turn-on",

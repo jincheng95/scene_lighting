@@ -11,6 +11,7 @@ diff and the revision hash) runs in the executor, off the event loop.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import copy
 import dataclasses
 import hashlib
 import json
@@ -19,12 +20,17 @@ from typing import Any
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
-from ..const import SECTION_AREAS, SECTION_DEFAULTS, SECTION_PLAYLISTS, SECTION_SCENES, SECTIONS, STORAGE_KEY, STORAGE_MINOR_VERSION, STORAGE_VERSION
-from .schema import DEFAULT_RECORD_TYPES, Catalogue, CatalogueError, Defaults, Playlist, check_areas, computed_scenes, parse_record
-from .yaml_io import diff, export_files, merge, parse_files, validate_sections
+from ..const import BACKEND_HELPERS, SECTION_AREAS, SECTION_DEFAULTS, SECTION_MOODS, SECTION_PLAYLISTS, SECTION_SCENES, SECTIONS, STORAGE_KEY, STORAGE_MINOR_VERSION, STORAGE_VERSION
+from .schema import DEFAULT_RECORD_TYPES, Catalogue, CatalogueError, Defaults, Playlist, StateSettings, check_areas, computed_scenes, parse_record
+from .yaml_io import diff, export_files, is_old, merge, parse_files, validate_sections
 
 
 DEFAULT_ROLES = "wled_roles"
+DEFAULT_STATE = "state"
+
+# The defaults records that name house helpers.
+
+HELPER_RECORDS = ("adaptive", "area_state", "areas", "sleep")
 
 
 class CatalogueChanged(CatalogueError):
@@ -34,12 +40,54 @@ class CatalogueChanged(CatalogueError):
 def migrate(old_major: int, old_minor: int, data: dict[str, Any]) -> dict[str, Any]:
     """Stored data from an older layout, in the current layout.
 
-    Every 1.x layout matches the current one. A newer major version never
-    reaches here, because `Store` refuses it first.
+    A newer major version never reaches here, because `Store` refuses it
+    first. Layout 1.2 changed two things:
+
+    - `entities` became the default backend. A house that ran `helpers` by
+      default gets that backend written out, so it keeps its helpers. Areas,
+      or any defaults record that names helpers, mark such a house.
+    - A mood record alone says whether the mood is seasonal. A mood the
+      randomizer listed as seasonal takes the flag.
     """
     if old_major != STORAGE_VERSION:
         raise CatalogueError("store", f"cannot migrate a version {old_major}.{old_minor} catalogue")
+    if old_minor < 2:
+        data = copy.deepcopy(data)
+        defaults = data.get("defaults") or {}
+        state, area_state = defaults.get("state"), defaults.get("area_state")
+        wired = data.get("areas") or any(defaults.get(k) is not None for k in HELPER_RECORDS)
+        if wired and not (state or {}).get("backend"):
+            defaults["state"] = {**(state or {}), "backend": BACKEND_HELPERS}
+            data["defaults"] = defaults
+        for mood in ((area_state or {}).get("randomizer") or {}).get("seasonal") or {}:
+            if mood in (data.get("moods") or {}):
+                data["moods"][mood]["seasonal"] = True
     return data
+
+
+def settle(base: Catalogue, sections: dict[str, Any], *, old: bool) -> dict[str, Any]:
+    """Imported raw sections, made safe to replace the live ones.
+
+    Imported defaults that name no backend keep the live one, so an import
+    never moves a house by omission. An `old` export predates layout 1.2 and
+    goes through `migrate`, with the live defaults standing in for a missing
+    section.
+    """
+    sections = copy.deepcopy(sections)
+    defaults, moods = sections.get(SECTION_DEFAULTS), sections.get(SECTION_MOODS)
+    if not all(isinstance(x, dict | None) for x in (defaults, moods)):
+        return sections
+    if defaults is not None:
+        state = defaults.get(DEFAULT_STATE)
+        if base.defaults.state is not None and isinstance(state, dict | None) and "backend" not in (state or {}):
+            defaults[DEFAULT_STATE] = {**(state or {}), "backend": base.defaults.state.backend}
+    if old:
+        try:
+            moved = migrate(STORAGE_VERSION, 1, {**sections, SECTION_DEFAULTS: base.defaults.to_dict() if defaults is None else defaults})
+        except (AttributeError, TypeError):
+            return sections  # Malformed records; validation names the fault.
+        sections = {k: v for k, v in moved.items() if k in sections}
+    return sections
 
 
 class _CatalogueStorage(Store[dict[str, Any]]):
@@ -92,7 +140,11 @@ class CatalogueStore:
         return self.catalogue.section_dict(section).get(key)
 
     async def async_set(self, section: str, key: str, raw: Any) -> dict[str, Any]:
-        """Validate and store one record, adding it or replacing it."""
+        """Validate and store one record, adding it or replacing it.
+
+        The first area writes the state record out, so a later version with
+        another default backend leaves the house where it is.
+        """
         record = parse_record(section, key, raw)
         catalogue = _copy(self.catalogue)
         if section == SECTION_DEFAULTS:
@@ -101,6 +153,8 @@ class CatalogueStore:
             getattr(catalogue, section)[key] = record
         if section == SECTION_AREAS:
             check_areas(catalogue.areas)
+            if catalogue.defaults.state is None:
+                catalogue.defaults.state = StateSettings()
         if section == SECTION_PLAYLISTS:
             catalogue.playlists = _claim_modes(catalogue.playlists, key)
         await self._async_commit(catalogue)
@@ -110,6 +164,8 @@ class CatalogueStore:
         """Remove one record. A defaults record resets to its built-in value.
 
         The default role map has no built-in value, so it cannot be removed.
+        The state record keeps its backend, because a reset must not move the
+        house from its helpers.
         """
         _check_section(section)
         catalogue = _copy(self.catalogue)
@@ -118,7 +174,10 @@ class CatalogueStore:
                 return False
             if key == DEFAULT_ROLES:
                 raise CatalogueError(f"{section}.{key}", "the default role map backs every partial map, so it cannot be removed; edit it instead")
-            setattr(catalogue.defaults, key, getattr(Defaults(), key))
+            fresh = getattr(Defaults(), key)
+            if key == DEFAULT_STATE and catalogue.defaults.state is not None:
+                fresh = StateSettings(backend=catalogue.defaults.state.backend)
+            setattr(catalogue.defaults, key, fresh)
         else:
             records = getattr(catalogue, section)
             if key not in records:
@@ -190,7 +249,7 @@ class CatalogueStore:
         base = self.catalogue
 
         def work() -> tuple[Catalogue, dict[str, Any], str]:
-            validated = validate_sections(parse_files(files))
+            validated = validate_sections(settle(base, parse_files(files), old=is_old(files)))
             new = merge(base, validated)
             return new, diff(base, new, [s for s in SECTIONS if s in validated]), revision(base)
 

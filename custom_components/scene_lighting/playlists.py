@@ -216,13 +216,20 @@ def pick(rng: Any, out: Draw) -> Candidate | None:
 # --- Randomizer modes as playlists -------------------------------------------------
 
 
+def random_moods(catalogue: Catalogue) -> list[str]:
+    """The moods the randomizer draws from: its own list, then every seasonal mood. The caller drops those out of season."""
+    state, moods = catalogue.defaults.area_state, catalogue.moods
+    listed = state.randomizer["base_moods"] if state is not None else []
+    return [*(m for m in listed if m in moods and not moods[m].seasonal), *(m for m, record in moods.items() if record.seasonal)]
+
+
 def builtin_playlists(catalogue: Catalogue) -> dict[str, Playlist]:
     """The `time_fit` and `colorful` modes, written as playlists. Empty without randomizer settings."""
     state = catalogue.defaults.area_state
     if state is None:
         return {}
     rand = state.randomizer
-    moods = [m for m in [*rand["base_moods"], *rand["seasonal"]] if m in catalogue.moods]
+    moods = random_moods(catalogue)
     entries = lambda skip: {m: PlaylistEntry() for m in moods if m not in skip}  # noqa: E731
     fit = {"night": rand["fit"]["lo"], "day": rand["fit"]["hi"], "tolerance": rand["tolerance"], "min_pool": rand["min_pool"]}
 

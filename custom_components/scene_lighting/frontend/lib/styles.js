@@ -83,6 +83,9 @@ export const STYLES = `
 .card h3 { font-size: var(--ha-font-size-m); }
 .muted, .help { color: var(--secondary-text-color); font-size: var(--ha-font-size-s); }
 .help { display: block; margin-top: var(--ha-space-1); }
+.live { margin-top: var(--ha-space-2); }
+.live .banner { margin: 0; }
+.live:empty { display: none; }
 code { font-family: var(--sl-mono); font-size: 0.92em; background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); padding: 0 var(--ha-space-1); border-radius: var(--ha-border-radius-sm); }
 pre { font-family: var(--sl-mono); font-size: var(--ha-font-size-s); white-space: pre-wrap; word-break: break-word; margin: 0; }
 

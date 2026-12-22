@@ -21,22 +21,22 @@ import dataclasses
 import random
 from typing import Any
 
-from homeassistant.const import STATE_ON
+from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from . import calls
-from .catalogue.schema import AreaStateSettings, Playlist
-from .const import BACKEND_ENTITIES, DOMAIN, MOOD_ADAPTIVE, SCENE_SLEEP
+from .catalogue.schema import AreaStateSettings, Catalogue, Playlist
+from .const import BACKEND_ENTITIES, BACKEND_MIRROR, DOMAIN, MOOD_ADAPTIVE, SCENE_SLEEP
 from .decisions import note_branch, note_read
 from .filters import to_float, to_int
 from .hassview import is_state, state_attr, states
-from .playlists import Moment, draw, fit_width, in_window, number, playlist_for_mode, target_level
+from .playlists import Moment, draw, fit_width, in_window, number, playlist_for_mode, random_moods, target_level
 from .playlists import pick as pick_scene
 from .state import layer as area_state
-from .state.slots import KEEP_OFF, KEEP_ON, MOOD, SCENE, TRACKER, Slot
+from .state.slots import KEEP_OFF, KEEP_ON, MOOD, SCENE, SEASON, TRACKER, Slot
 from .steps import Run, required
 from .tasks import spawn
 
@@ -112,8 +112,20 @@ def area_row(s: AreaStateSettings, area: Any) -> dict[str, Any]:
 
 
 async def set_area_mood_scene(run: Run, data: Mapping[str, Any]) -> None:
-    s = settings(run)
     area, mood, scene = data.get("area_name"), data.get("mood"), data.get("scene")
+
+    # Without the area tables, a lighting area under `entities` still takes a pick.
+
+    layer = area_state.layer_of(run.hass)
+    if run.catalogue.defaults.area_state is None and layer is not None and layer.backend == BACKEND_ENTITIES and (key := layer.area_key(area)):
+        note_branch("set mood and scene")
+        if not flag(data.get("keep_overrides", False)):
+            for zone in layer.catalogue.areas[key].ha_areas:
+                for kind in (KEEP_OFF, KEEP_ON) if scene == SCENE_SLEEP else (KEEP_OFF,):
+                    layer.set(Slot(kind, key, zone), "off", source="pick")
+        layer.set_many([(Slot(MOOD, key), mood), (Slot(SCENE, key), scene)], source="pick")
+        return
+    s = settings(run)
     row = area_row(s, area)
     user_pick = not flag(data.get("keep_overrides", False))
     note_read(mood_entity=row["mood"], scene_entity=row["scene"], user_pick=user_pick)
@@ -212,21 +224,33 @@ def choose(pick: Any, items: list[str]) -> str:
     return pick.choice(items) if items else ""
 
 
-def time_fit_target(hass: HomeAssistant, rand: Mapping[str, Any]) -> float:
+def time_fit_target(hass: HomeAssistant, rand: Mapping[str, Any], sun_entity: str) -> float:
     """T on the perceived-brightness scale for the sun position now; 50 without one."""
-    return target_level(rand["fit"]["lo"], rand["fit"]["hi"], number(states(hass, rand["sun_sensor"])))
+    return target_level(rand["fit"]["lo"], rand["fit"]["hi"], number(states(hass, sun_entity)))
+
+
+def in_season(hass: HomeAssistant, catalogue: Catalogue, mood: str) -> bool:
+    """Whether a seasonal mood is on offer: its live switch, its helper, or its dates when neither has a value."""
+    layer = area_state.layer_of(hass)
+    state = catalogue.defaults.area_state
+    toggle = state.randomizer["seasonal"].get(mood) if state is not None else None
+    if layer is not None and layer.managed and not (toggle and layer.backend == BACKEND_MIRROR):
+        held = layer.get(Slot(SEASON, name=mood))
+        if held in (STATE_ON, STATE_OFF):
+            return held == STATE_ON
+    return area_state.is_on(hass, toggle) if toggle else in_window(catalogue.moods[mood].window, dt_util.now().date())
 
 
 def moment_now(run: Run) -> Moment:
     """This moment: local time, the sun sensor, and each season's live switch."""
-    rand, hass = settings(run).randomizer, run.hass
-    moods = run.catalogue.moods
+    hass, catalogue = run.hass, run.catalogue
+    return Moment(dt_util.now(), number(states(hass, catalogue.defaults.sun_entity)), lambda mood: in_season(hass, catalogue, mood))
 
-    def in_season(mood: str) -> bool:
-        toggle = rand["seasonal"].get(mood)
-        return area_state.is_on(hass, toggle) if toggle else in_window(moods[mood].window, dt_util.now().date())
 
-    return Moment(dt_util.now(), number(states(hass, rand["sun_sensor"])), in_season)
+def takes(hass: HomeAssistant, mood_select: str, mood: str) -> bool:
+    """Whether the area's mood select accepts a mood. A helper refuses one it does not list."""
+    layer = area_state.layer_of(hass)
+    return (layer is not None and layer.backend == BACKEND_ENTITIES) or mood in area_state.options(hass, mood_select)
 
 
 def _offered(hass: HomeAssistant, playlist: Playlist, mood_select: str) -> Playlist:
@@ -291,9 +315,9 @@ async def randomize_area_scene(run: Run, data: Mapping[str, Any]) -> None:
 
     if current_mood in presets:
         presets[current_mood] = [sc for sc in presets[current_mood] if sc in listed] or presets[current_mood]
-    configured = [*rand["base_moods"], *(m for m, toggle in rand["seasonal"].items() if area_state.is_on(hass, toggle))]
-    moods = [m for m in configured if m in presets]
-    if unknown := [m for m in configured if m not in presets]:
+    records = run.catalogue.moods
+    moods = [m for m in random_moods(run.catalogue) if not records[m].seasonal or (in_season(hass, run.catalogue, m) and takes(hass, row["mood"], m))]
+    if unknown := [m for m in rand["base_moods"] if m not in presets]:
         note_read(unknown_moods=unknown)
     non_adaptive = [m for m in moods if m != MOOD_ADAPTIVE]
     colorful = [m for m in moods if m not in rand["neutral_moods"]]
@@ -304,7 +328,7 @@ async def randomize_area_scene(run: Run, data: Mapping[str, Any]) -> None:
         candidates: list[str] = []
         for m in non_adaptive:
             candidates += [sc for sc in presets[m] if sc in pn and sc not in candidates]
-        target = time_fit_target(hass, rand)
+        target = time_fit_target(hass, rand, run.catalogue.defaults.sun_entity)
         width = fit_width(
             [pn[sc] for sc in candidates], target, to_float(data.get("tolerance", rand["tolerance"]), rand["tolerance"]), to_int(data.get("min_pool", rand["min_pool"]), rand["min_pool"])
         )

@@ -189,7 +189,7 @@ export class ScenesView {
     const scene = scenes[name];
     const mood = group.mood;
     const edit = group.computed
-      ? () => this.ctx.open("defaults", { key: "areas" })
+      ? () => this.ctx.open("adaptive", { key: "scene_limits" })
       : () => this.ctx.open("editor", scene ? { scene: name, mood } : { scene: name, mood, create: true });
     const applies = Boolean(this.target) && Boolean(mood) && (group.computed || Boolean(scene));
     const title = group.computed

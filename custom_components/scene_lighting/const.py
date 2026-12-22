@@ -9,7 +9,7 @@ TITLE: Final = "Scene Lighting"
 
 STORAGE_KEY: Final = f"{DOMAIN}.catalogue"
 STORAGE_VERSION: Final = 1
-STORAGE_MINOR_VERSION: Final = 1
+STORAGE_MINOR_VERSION: Final = 2
 
 # Catalogue sections, in export order.
 

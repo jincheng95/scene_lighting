@@ -10,7 +10,7 @@
 import { button, sceneThumb, toggleSwitch } from "../lib/controls.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
-import { svgPath } from "../lib/icons.js";
+import { icon, moodIcon, svgPath } from "../lib/icons.js";
 import { loadPref, savePref } from "../lib/prefs.js";
 import { rgbToHex } from "../lib/scene.js";
 import { UNLISTED, computedTitle, isShowing, sceneGroups, tileTitle } from "../lib/scenes.js";
@@ -152,6 +152,7 @@ export class ScenesView {
           cls: "card",
           open: Boolean(this.query.trim()),
           header: [
+            g.mood ? moodIcon(g.mood, this.data.moods[g.mood]) : icon("mdi:layers-off-outline"),
             h("span", { class: "grow" }, g.title),
             g.seasonal ? h("span", { class: "chip" }, "seasonal") : null,
             g.computed ? h("span", { class: "chip" }, "computed") : null,

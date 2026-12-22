@@ -131,56 +131,6 @@
         }
       }
     },
-    "paint_area_matter_adaptive": {
-      "name": "Paint area matter adaptive",
-      "description": "Paints an area's Matter lights through the adaptive step. Replaces script.paint_area_matter_adaptive.",
-      "fields": {
-        "area_name": {
-          "name": "Area name",
-          "description": "HA area name/id"
-        },
-        "transition": {
-          "name": "Transition",
-          "description": "Transition seconds. Default: 0"
-        },
-        "exclude_entities": {
-          "name": "Exclude entities",
-          "description": "Entity_ids to skip (must match the caller's exclude_list so the matter target equals al_candidates∩matter exactly)."
-        },
-        "bri_min_override": {
-          "name": "Bri min override",
-          "description": "Adaptive preset min-brightness override (0 = use fallback)."
-        },
-        "bri_max_override": {
-          "name": "Bri max override",
-          "description": "Adaptive preset max-brightness override (0 = use fallback)."
-        },
-        "k_min_override": {
-          "name": "K min override",
-          "description": "Adaptive preset min-kelvin override (0 = use fallback)."
-        },
-        "k_max_override": {
-          "name": "K max override",
-          "description": "Adaptive preset max-kelvin override (0 = use fallback)."
-        },
-        "bri_divisor": {
-          "name": "Bri divisor",
-          "description": "Divide computed brightness (glow: 5). Default 1 = identity."
-        },
-        "bri_clamp_min": {
-          "name": "Bri clamp min",
-          "description": "Clamp floor % after divisor (glow: 5). Default 0."
-        },
-        "bri_clamp_max": {
-          "name": "Bri clamp max",
-          "description": "Clamp ceiling % after divisor (glow: 20). Default 100."
-        },
-        "apply_floor": {
-          "name": "Apply floor",
-          "description": "Honour bri_floor_<pct> labels. Sleep paths pass false; a bri_divisor above 1 (Glow) skips the floor on its own."
-        }
-      }
-    },
     "apply_scene_preset_body": {
       "name": "Apply scene preset body",
       "description": "Paints one scene over the pools the caller passes. Replaces script.apply_scene_preset_body.",

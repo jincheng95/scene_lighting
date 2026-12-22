@@ -6,13 +6,11 @@ takes one of five cases.
 
 | Case | When | Does |
 |---|---|---|
-| A | `off` | Sleep pre-dim, then lights off; Matter at transition 0 |
+| A | `off` | Sleep pre-dim, then lights off |
 | E | `on` with Adaptive:Sleep, outside `sleep_scene_areas` | everything off but the sleep set, which paints as a night light |
 | B | `on`, resume | Adaptive: bulbs, accent segments off, dark-master pre-paint, wake, Solid release, effects, segment paint. A scene: ASPB |
 | C | `on`, new mood or scene | Adaptive: Solid release, bulbs and segments, wake. A scene: ASPB. Then effects and segment paint |
 | D | `glow` | Adaptive at a fifth of the level, or the scene at a clamped level with the masters at 51 |
-
-Adaptive paths end with the Matter lights, started in the background.
 """
 
 from __future__ import annotations
@@ -32,7 +30,6 @@ from ..labels import (
     LIGHT_NO_AUTO,
     LIGHT_SLEEP,
     MAGIC_AREA_GROUP,
-    MATTER,
     SCENE_DOMINANT_COLOUR_ONLY,
     WLED_EXACT_PRESET,
     WLED_FUNCTIONAL,
@@ -96,7 +93,6 @@ class Pools:
     stale_fx: bool = False
     pre_pinned: bool = False
     live_at_start: bool = False
-    matter: list[str] = field(default_factory=list)
     sleep_set: list[str] = field(default_factory=list)
 
 
@@ -134,7 +130,6 @@ def read_pools(run: Run, area: Any, excluded: list[str]) -> Pools:
     pools.stale_fx = wled.stale_effect(hass, pools.masters)
     pools.pre_pinned = wled.masters_pre_pinned(hass, pools.masters)
     pools.live_at_start = wled.live_scene_preset(hass, pools.select)
-    pools.matter = label_entities(hass, MATTER)
     sleep_label = label_entities(hass, LIGHT_SLEEP)
     pools.sleep_set = [
         e
@@ -214,30 +209,12 @@ class AreaPaint:
 
     # --- Shared step data ---------------------------------------------------
 
-    def paint_data(self, lights: list[str], transition: Any, *, glow: bool = False, fire_and_forget: bool = False) -> dict[str, Any]:
+    def paint_data(self, lights: list[str], transition: Any, *, glow: bool = False) -> dict[str, Any]:
         """Data for a `paint_adaptive_lighting` hand-off at the scene's bounds."""
         data: dict[str, Any] = {
             "area_id": native(self.area),
             "lights": list(lights),
             "transition": transition,
-            "bri_min_override": self.bounds["bri_min"],
-            "bri_max_override": self.bounds["bri_max"],
-            "apply_floor": False if glow else not self.sleeping,
-            "k_min_override": self.bounds["k_min"],
-            "k_max_override": self.bounds["k_max"],
-        }
-        if glow:
-            data.update(bri_divisor=GLOW_DIVISOR, bri_clamp_min=GLOW_CLAMP_PCT[0], bri_clamp_max=GLOW_CLAMP_PCT[1])
-        elif fire_and_forget:
-            data.update(bri_divisor=1, bri_clamp_min=0, bri_clamp_max=100)
-        return data
-
-    def matter_data(self, exclude: list[str], *, glow: bool = False) -> dict[str, Any]:
-        """Variables for the background `paint_area_matter_adaptive` start."""
-        data: dict[str, Any] = {
-            "area_name": native(self.area),
-            "transition": self.transition,
-            "exclude_entities": exclude,
             "bri_min_override": self.bounds["bri_min"],
             "bri_max_override": self.bounds["bri_max"],
             "apply_floor": False if glow else not self.sleeping,
@@ -271,9 +248,6 @@ class AreaPaint:
 
     def unsuppressed(self, lights: list[str]) -> list[str]:
         return [e for e in lights if e not in self.suppress]
-
-    def not_matter(self, lights: list[str]) -> list[str]:
-        return [e for e in lights if e not in self.pools.matter]
 
     def release(self) -> bool:
         p = self.pools
@@ -346,68 +320,52 @@ class AreaPaint:
         p, hass = self.pools, self.hass
         await self.stop_dynamic()
         pool = [e for e in p.candidates + p.standalone + p.masters if e not in self.excluded and e not in p.segments]
-        matter_off = [e for e in pool if e in p.matter]
-        rest_off = [e for e in pool if e not in p.matter]
         sleep_label = label_entities(hass, LIGHT_SLEEP)
         keep_all = [
             e
             for e in area_entities(hass, self.area)
             if e.startswith("light.") and e in sleep_label and state_attr(hass, e, "entity_id") is None
         ]
-        predim_sync: list[str] = []
-        predim_async: list[str] = []
+        predim: list[str] = []
         if self.sleeping:
 
             # A light going dark needs no Sleep level while a bare turn-on brings it up in the scene.
 
             adopted = self.run.catalogue.defaults.state_or_default.adopt_bare_turn_on
-            going_dark = [] if adopted else [x for x in rest_off if x not in p.masters]
-            staying = [x for x in keep_all if x not in p.matter and not (adopted and x in rest_off)]
+            going_dark = [] if adopted else [x for x in pool if x not in p.masters]
+            staying = [x for x in keep_all if not (adopted and x in pool)]
             candidates: list[str] = []
             for e in going_dark + staying:
                 if e not in candidates:
                     candidates.append(e)
-            predim_sync = expanded_ids(hass, candidates, "on")
-            predim_async = expanded_ids(hass, [x for x in keep_all if x in p.matter and not (adopted and x in matter_off)], "on")
-        note_read(off=rest_off, matter_off=matter_off, predim=predim_sync, predim_matter=predim_async)
-        if predim_sync:
-            await self.run.step("paint_adaptive_lighting", self.paint_data(predim_sync, 0), coe=True)
-        if predim_async:
-            await self.run.step_async("paint_adaptive_lighting", self.paint_data(predim_async, 0, fire_and_forget=True))
-        if rest_off:
-            await self.run.call("light", "turn_off", {"transition": self.transition}, entities=rest_off, coe=True)
-        if matter_off:
-            await self.run.call("light", "turn_off", {"transition": 0}, entities=matter_off)
+            predim = expanded_ids(hass, candidates, "on")
+        note_read(off=pool, predim=predim)
+        if predim:
+            await self.run.step("paint_adaptive_lighting", self.paint_data(predim, 0), coe=True)
+        if pool:
+            await self.run.call("light", "turn_off", {"transition": self.transition}, entities=pool, coe=True)
 
     async def case_sleep(self) -> None:
         p = self.pools
         await self.stop_dynamic()
         pool = [e for e in p.candidates + p.standalone if e not in p.sleep_set]
-        off_rest = [e for e in pool if e not in p.matter]
-        off_matter = [e for e in pool if e in p.matter]
-        if off_rest:
-            await self.run.call("light", "turn_off", {"transition": self.transition}, entities=off_rest, coe=True)
-        if off_matter:
-            await self.run.call("light", "turn_off", {"transition": 0}, entities=off_matter, coe=True)
+        if pool:
+            await self.run.call("light", "turn_off", {"transition": self.transition}, entities=pool, coe=True)
         if p.masters:
             await self.run.call("light", "turn_off", entities=p.masters, coe=True)
         sleep_set = self.lit_only(p.sleep_set)
         if self.sleep_entry:
             note_read(kept_dark=[e for e in p.sleep_set if e not in sleep_set])
-        sleep_rest = self.not_matter(sleep_set)
-        if sleep_rest:
-            await self.run.step("paint_adaptive_lighting", self.paint_data(sleep_rest, self.transition), coe=True)
-        sleep_matter = [e for e in sleep_set if e in p.matter]
-        if sleep_matter:
-            await self.run.step_async("paint_adaptive_lighting", self.paint_data(sleep_matter, self.transition, fire_and_forget=True))
+        if sleep_set:
+            await self.run.step("paint_adaptive_lighting", self.paint_data(sleep_set, self.transition), coe=True)
 
     async def case_resume(self) -> None:
         p, hass = self.pools, self.hass
         if self.adaptive:
             bulbs = [e for e in p.candidates if e not in p.segments + p.masters + self.suppress]
             await self.muted_off()
-            if self.not_matter(bulbs):
-                await self.run.step("paint_adaptive_lighting", self.paint_data(self.not_matter(bulbs), self.transition), coe=True)
+            if bulbs:
+                await self.run.step("paint_adaptive_lighting", self.paint_data(bulbs, self.transition), coe=True)
             if p.masters and p.standalone:
                 on_master = device_entities(hass, device_id(hass, p.masters[0]))
                 lit = expanded_ids(hass, [e for e in p.standalone if e in on_master], "on")
@@ -428,8 +386,6 @@ class AreaPaint:
                 await self.run.step("paint_adaptive_lighting", self.paint_data(segments, self.transition), coe=True)
         else:
             await self.run.step("apply_scene_preset_body", self.scene_body_data(True), coe=True)
-        if self.adaptive:
-            await self.run.step_async("paint_area_matter_adaptive", self.matter_data(self.excluded + self.suppress))
 
     async def case_transition(self) -> None:
         p = self.pools
@@ -446,7 +402,7 @@ class AreaPaint:
                 await self.run.call("light", "turn_off", {"transition": self.transition}, entities=p.standalone, coe=True)
             await self.muted_off()
             segments = [] if wled_dark else self.lit_only(self.unsuppressed(p.paint_segments))
-            lights = self.lit_only(self.unsuppressed(self.not_matter(p.candidates))) + segments
+            lights = self.lit_only(self.unsuppressed(p.candidates)) + segments
             if lights:
                 await self.run.step("paint_adaptive_lighting", self.paint_data(lights, self.transition), coe=True)
             if p.masters and not wled_dark:
@@ -462,10 +418,6 @@ class AreaPaint:
         segments = [] if wled_dark else self.lit_only(self.unsuppressed(p.paint_segments))
         if self.adaptive and segments:
             await self.run.step("paint_adaptive_lighting", self.paint_data(segments, self.transition), coe=True)
-        if self.adaptive:
-            matter = [e for e in p.area_lights if e in p.matter]
-            dark_matter = [e for e in matter if e not in self.lit_only(matter)]
-            await self.run.step_async("paint_area_matter_adaptive", self.matter_data(self.excluded + self.suppress + dark_matter))
 
     async def case_glow(self) -> None:
         p, hass = self.pools, self.hass
@@ -474,14 +426,13 @@ class AreaPaint:
             release = await self.solid_release()
             if p.standalone:
                 await self.run.call("light", "turn_off", {"transition": self.transition}, entities=p.standalone, coe=True)
-            lights = self.not_matter(p.candidates) + p.paint_segments
+            lights = p.candidates + p.paint_segments
             if lights:
                 await self.run.step("paint_adaptive_lighting", self.paint_data(lights, self.transition, glow=True), coe=True)
             if p.has_wled:
                 await self.run.step("apply_wled_area", self.effects_data(MOOD_ADAPTIVE), coe=True)
             if p.paint_segments:
                 await self.run.step("paint_adaptive_lighting", self.paint_data(p.paint_segments, self.transition, glow=True), coe=True)
-            await self.run.step_async("paint_area_matter_adaptive", self.matter_data(self.excluded, glow=True))
             if p.masters:
                 if release and not p.has_wled and not p.pre_pinned:
                     await self.run.delay(wled.FADE_WAIT)

@@ -9,6 +9,9 @@ export const BOUNDS = [
   ["max_kelvin", "Coolest K", 10000, 50],
 ];
 
+export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
 const MONTH_DAY = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 // The scenes a mood offers in an area, Sleep included under Adaptive.
@@ -39,8 +42,15 @@ export function remainingText(minutes) {
 
 export function windowProblem(start, end) {
   if (!start && !end) return "";
-  if (!MONTH_DAY.test(start || "") || !MONTH_DAY.test(end || "")) return "Use MM-DD for both dates, for example 10-01.";
+  if (!MONTH_DAY.test(start || "") || !MONTH_DAY.test(end || "")) return "Pick a month and a day for both dates.";
   return "";
+}
+
+// "10-01" as "1 October".
+
+export function dayText(value) {
+  const [month, day] = String(value || "").split("-").map(Number);
+  return MONTHS[month - 1] ? `${day} ${MONTHS[month - 1]}` : "";
 }
 
 export function inWindow(window, today) {

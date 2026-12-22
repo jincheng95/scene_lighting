@@ -648,13 +648,16 @@ class PipelineSettings:
     HELPERS = ("external_preset_change", "ha_preset_requests", "exact_preset_active", "dynamic_scenes", "dynamic_interval")
     SCRIPTS = (
         "paint_adaptive_lighting",
-        "paint_area_matter_adaptive",
         "apply_scene_preset_body",
         "apply_wled_area",
         "wled_exact_preset_release",
         "start_dynamic_scene_async",
     )
     FIELDS = ("helpers", "scripts", "verify_logger", "decision_log_size")
+
+    # Routes a stored catalogue or an older export may still carry. They are dropped on load.
+
+    RETIRED_SCRIPTS = ("paint_area_matter_adaptive",)
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> PipelineSettings:
@@ -665,7 +668,7 @@ class PipelineSettings:
                 raise CatalogueError(path, f"missing {required}")
 
         def table(name: str, keys: tuple[str, ...]) -> dict[str, str]:
-            value = dict(_mapping(raw[name], f"{path}.{name}"))
+            value = {k: v for k, v in _mapping(raw[name], f"{path}.{name}").items() if name != "scripts" or k not in cls.RETIRED_SCRIPTS}
             _no_extra(value, keys, f"{path}.{name}")
             missing = [k for k in keys if k not in value]
             if missing:

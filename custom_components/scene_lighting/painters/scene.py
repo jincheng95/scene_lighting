@@ -161,14 +161,15 @@ async def apply_scene_preset_body(run: Run, data: Mapping[str, Any]) -> None:
     dom_label = label_entities(hass, SCENE_DOMINANT_COLOUR_ONLY)
     dom_lights = [e for e in sp_target if e not in hit_ids and e in dom_label] if len(dominant) == 3 else []
     sp_target = [e for e in sp_target if e not in hit_ids and e not in dom_lights]
-    if dom_lights:
-        await run.call("light", "turn_on", {"rgb_color": dominant, "brightness": sp_brightness, "transition": 0}, entities=dom_lights, coe=True)
+    for group in brightness_groups(run, dom_lights, sp_brightness):
+        await run.call("light", "turn_on", {"rgb_color": dominant, "brightness": group["b"], "transition": 0}, entities=group["t"], coe=True)
     fx_map = scene.get("effects") or {}
     fx_lights = [e for e in sp_target if e in fx_map and fx_map[e] in (state_attr(hass, e, "effect_list") or [])]
     sp_target = [e for e in sp_target if e not in fx_lights]
     for light in fx_lights:
         await run.call("light", "turn_on", {"effect": native(fx_map[light])}, entities=light, coe=True)
-        await run.call("light", "turn_on", {"brightness": sp_brightness}, entities=light, coe=True)
+        level = scene_level(profile_from_hass(hass, light), sp_brightness)
+        await run.call("light", "turn_on", {"brightness": level}, entities=light, coe=True)
 
     # 7. Master pin.
 

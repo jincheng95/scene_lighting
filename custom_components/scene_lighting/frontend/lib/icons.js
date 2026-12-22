@@ -1,4 +1,4 @@
-// Entity and area icons. On a Home Assistant page `ha-icon` draws any mdi
+// Entity, area, floor and mood icons. On a Home Assistant page `ha-icon` draws any mdi
 // name. Elsewhere, as in the dev harness, a fixed inline path stands in.
 // Both sit in a box of fixed size, so the swap never moves the layout.
 
@@ -18,6 +18,34 @@ export function svgPath(d) {
   svg.append(p);
   return svg;
 }
+
+// A mood's icon when its record sets none.
+
+const MOOD_ICONS = {
+  Adaptive: "mdi:sun-angle",
+  Halloween: "mdi:halloween",
+  Christmas: "mdi:pine-tree",
+  Cozy: "mdi:fireplace",
+  Lush: "mdi:forest",
+  Dreamy: "mdi:cloud",
+  Luxurious: "mdi:diamond",
+  Romantic: "mdi:heart",
+  Sunrise: "mdi:weather-sunset-up",
+  Refreshing: "mdi:flower",
+  Peaceful: "mdi:waves",
+  Pure: "mdi:water",
+  Wanderlust: "mdi:compass",
+  Rustic: "mdi:leaf",
+  Winter: "mdi:snowflake",
+  Party: "mdi:party-popper",
+  Sports: "mdi:stadium",
+  Occasions: "mdi:calendar-star",
+  Serenity: "mdi:moon-waning-crescent",
+  Vibrant: "mdi:lightning-bolt",
+  Futuristic: "mdi:atom",
+};
+
+const MOOD_FALLBACK = "mdi:layers";
 
 function iconBox(name, fallback) {
   const box = document.createElement("span");
@@ -45,6 +73,30 @@ export function lightIconName(light, hass) {
 
 export function areaIconName(area, hass) {
   return (area.area_id && hass?.areas?.[area.area_id]?.icon) || area.icon || "mdi:texture-box";
+}
+
+export function moodIconName(mood, record) {
+  return record?.icon || MOOD_ICONS[mood] || MOOD_FALLBACK;
+}
+
+export function floorIconName(floor) {
+  if (floor?.icon) return floor.icon;
+  const level = floor?.level;
+  if (level === null || level === undefined) return "mdi:home-floor-a";
+  if (level < 0) return "mdi:home-floor-negative-1";
+  return level > 3 ? "mdi:home-floor-a" : `mdi:home-floor-${level}`;
+}
+
+export function icon(name) {
+  return iconBox(name, AREA);
+}
+
+export function moodIcon(mood, record) {
+  return iconBox(moodIconName(mood, record), AREA);
+}
+
+export function floorIcon(floor) {
+  return iconBox(floorIconName(floor), AREA);
 }
 
 export function lightIcon(light, hass) {

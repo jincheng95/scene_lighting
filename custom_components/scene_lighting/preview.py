@@ -75,7 +75,7 @@ def _adaptive(
     sun = sun_position(settings, read)
     target_bri = target_brightness(sun, bounds)
     target_k = target_kelvin(sun, bounds)
-    paint = [e for e in lights if not profiles[e].wled_master and not profiles[e].no_adaptive]
+    paint = [e for e in lights if not profiles[e].wled_master and not (profiles[e].no_adaptive and profiles[e].wled_roles)]
     plan = plan_adaptive_paint(paint, profiles, target_bri, target_k, lut=catalogue.defaults.lut)
     return {
         "sun_position": sun,

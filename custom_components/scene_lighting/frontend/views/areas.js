@@ -1,55 +1,58 @@
-// Areas: each lighting area's live state, its picks and overrides, the state
-// the integration holds for it, and the house-wide seasons.
+// Areas: by floor, each lighting area's live state, its picks and overrides,
+// its light groups and the state the integration holds for it. An area with
+// lights but no scenes shows its light groups alone.
 //
 // State comes from `areas/state`. A mood and scene pick goes through
 // `areas/pick`, which runs `set_area_mood_scene` as a user pick. Overrides,
-// bounds and the threshold go through `areas/set`, a season through
-// `areas/season`; both write through the state layer. An area's record opens
-// in the dialog.
+// bounds and the threshold go through `areas/set`, which writes through the
+// state layer. An area's record opens in the dialog.
 
-import { button, toggleSwitch } from "../lib/controls.js";
+import { button, iconButton, linkChip, toggleSwitch } from "../lib/controls.js";
 import {
   BOUNDS,
-  agoText,
   boundValue,
-  inWindow,
   lightText,
   minutesLeft,
   remainingText,
   sceneOptions,
-  slotLabel,
-  slotValue,
   slotsOf,
   stateLabel,
-  windowProblem,
-  withWindow,
 } from "../lib/areas.js";
 import { errorBox, field, h, replace, select } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
+import { areaIcon, floorIcon, icon, moodIcon } from "../lib/icons.js";
+import { byFloor, lightingKey } from "../lib/places.js";
+import { LightGroups } from "./light-groups.js";
+import { stateFold } from "./state-table.js";
 
 const KEEPS = [
-  ["keep_on", "Keep on"],
-  ["keep_off", "Keep off"],
+  ["keep_on", "Keep on", "mdi:lightbulb-on"],
+  ["keep_off", "Keep off", "mdi:lightbulb-off"],
 ];
 
 const RELOAD_WAIT = 2000;
-
-const BACKEND_TEXT = {
-  helpers: "The house helpers hold the state. The integration publishes no entities.",
-  mirror: "The integration holds the state and keeps the house helpers in step.",
-  entities: "The integration holds the state. The house helpers are not read or written.",
-};
 
 export class AreasView {
   constructor(ctx) {
     this.ctx = ctx;
     this.el = h("div");
     this.folds = new Folds("areas");
+    this.groups = new LightGroups(ctx);
   }
 
-  async show() {
+  isDirty() {
+    return this.groups.isDirty();
+  }
+
+  discard() {
+    this.groups.discard();
+  }
+
+  // `area` opens one area's card: a lighting area's key or a Home Assistant area id.
+
+  async show({ area = "" } = {}) {
     if (!this.state) replace(this.el, h("div", { class: "loading" }, "Loading areas…"));
-    const load = () => Promise.all([this.ctx.catalogue(), this.ctx.api.areasState()]);
+    const load = () => Promise.all([this.ctx.catalogue(), this.ctx.api.areasState(), this.groups.load()]);
     try {
 
       // An area edit reloads the integration, which answers again a moment later.
@@ -59,7 +62,10 @@ export class AreasView {
       replace(this.el, errorBox(this.ctx.errorText(err)));
       return;
     }
+    const target = area && (area in (this.catalogue.areas || {}) ? area : lightingKey(area, this.catalogue.areas) || area);
+    if (target) this.folds.reveal(target);
     this.render();
+    if (target) this.cards[target]?.scrollIntoView({ block: "start" });
   }
 
   async run(action, done) {
@@ -72,28 +78,65 @@ export class AreasView {
     await this.show();
   }
 
+  haArea(zone) {
+    return this.groups.lights.areas.find((a) => a.area_id === zone) || { area_id: zone, name: zone, icon: null };
+  }
+
   zoneName(zone) {
-    return this.ctx.hass()?.areas?.[zone]?.name || zone;
+    return this.haArea(zone).name;
+  }
+
+  zoneIcon(zone) {
+    return areaIcon(this.haArea(zone), this.ctx.hass());
   }
 
   render() {
-    const keys = Object.keys(this.catalogue.areas || {});
+    const lighting = this.catalogue.areas || {};
     const differs = Object.keys(this.state.mirror_diff || {}).length;
+    const zones = new Set(Object.values(lighting).flatMap((record) => record.ha_areas));
+    const extras = this.groups.used().filter((id) => !zones.has(id));
+    const { areas, floors = [] } = this.groups.lights;
     this.folds.reset();
-    const cards = keys.map((key) => this.areaCard(key));
-    const house = this.houseCard();
+    this.cards = {};
+    const floorTitle = ({ floor }) => (floor.floor_id ? [floorIcon(floor), floor.name] : [icon("mdi:home-outline"), "On no floor"]);
+    const sections = byFloor(lighting, areas, floors, extras);
     replace(
       this.el,
       h(
         "div",
         { class: "card" },
-        h("div", { class: "row" }, h("span", { class: "grow" }, BACKEND_TEXT[this.state.backend] || ""), h("span", { class: "chip" }, this.state.backend)),
         differs ? h("div", { class: "banner warning" }, `${differs} value(s) differ from their house helper. The next helper change brings them back in step.`) : null,
         h("div", { class: "row" }, button("Add area", () => this.ctx.open("area", { create: true }), "primary"), button("Refresh", () => this.show()), this.folds.controls()),
+        h("p", { class: "muted" }, "Seasons and mood icons are under Settings, House."),
       ),
-      keys.length ? cards : h("div", { class: "card muted" }, "No lighting area is declared yet."),
-      house,
+      sections.length ? null : h("div", { class: "card muted" }, "No lighting area is declared yet."),
+      sections.map((g) => [
+        sections.length > 1 || g.floor.floor_id ? h("h2", { class: "floor-title" }, floorTitle(g)) : null,
+        g.keys.map((key) => (this.cards[key] = this.areaCard(key))),
+        g.areas.map((area) => (this.cards[area.area_id] = this.plainCard(area))),
+      ]),
+      this.groups.hasSpread()
+        ? this.folds.section({
+            id: "\u0000spread",
+            cls: "card",
+            byDefault: true,
+            header: [icon("mdi:lightbulb-group"), h("span", { class: "grow" }, "Groups across areas")],
+            body: this.groups.block(""),
+          })
+        : null,
     );
+  }
+
+  // An area with lights and no scenes.
+
+  plainCard(area) {
+    return this.folds.section({
+      id: area.area_id,
+      cls: "card",
+      byDefault: true,
+      header: [this.zoneIcon(area.area_id), h("span", { class: "grow" }, area.name, h("span", { class: "sub" }, "No scenes in this area"))],
+      body: this.groups.block(area.area_id),
+    });
   }
 
   areaCard(key) {
@@ -111,6 +154,7 @@ export class AreasView {
       cls: "card",
       byDefault: true,
       header: [
+        this.zoneIcon(zones[0]),
         h("span", { class: "grow" }, record.name, h("span", { class: "sub" }, `${live.mood} / ${live.scene}`)),
         zones.map((zone) => h("span", { class: `chip ${live.zones[zone]?.state === "on" ? "primary" : ""}`.trim() }, many ? `${this.zoneName(zone)} ${stateLabel(live.zones[zone]).toLowerCase()}` : stateLabel(live.zones[zone]))),
       ],
@@ -118,6 +162,7 @@ export class AreasView {
         h(
           "div",
           { class: "row top" },
+          h("div", { class: "mood-field" }, moodIcon(mood, this.catalogue.moods[mood])),
           field("Mood", select(live.mood_options.length ? live.mood_options : [mood], mood, (m) => pick(m, sceneOptions(this.catalogue.moods, m, record.sleep)[0] || "")), "Picking a mood takes its first scene."),
           field("Scene", select(scenes.includes(live.scene) ? scenes : [live.scene, ...scenes], live.scene, (s) => pick(mood, s)), "A pick clears Keep off, and Keep on for Sleep."),
           field(
@@ -134,8 +179,12 @@ export class AreasView {
           ),
         ),
         zones.map((zone) => this.zoneBlock(key, zone, live, many)),
-        this.stateFold(key, slotsOf(this.state.slots, key), many),
-        h("div", { class: "row" }, button("Edit area", () => this.ctx.open("area", { key }), "small")),
+        stateFold(this.folds, key, slotsOf(this.state.slots, key), {
+          diff: this.state.mirror_diff,
+          zoneName: (zone) => (many ? this.zoneName(zone) : ""),
+          open: (id) => this.ctx.entity(id),
+        }),
+        h("div", { class: "row" }, iconButton("mdi:pencil", "Edit area", () => this.ctx.open("area", { key })), linkChip([icon("mdi:history"), "Decisions"], () => this.ctx.open("decisions", { area: key }))),
       ],
     });
   }
@@ -145,16 +194,17 @@ export class AreasView {
     return h(
       "div",
       { class: "zone" },
-      many ? h("h4", null, this.zoneName(zone)) : null,
-      h("p", { class: "muted" }, `${shown.presence ? "Occupied" : "Empty"}. ${lightText(shown, live.lux_threshold)}.`),
+      many ? h("h4", { class: "row" }, this.zoneIcon(zone), this.zoneName(zone)) : null,
+      h("p", { class: "muted row" }, icon(shown.presence ? "mdi:account" : "mdi:account-off"), `${shown.presence ? "Occupied" : "Empty"}. ${lightText(shown, live.lux_threshold)}.`),
       h(
         "div",
         { class: "row" },
-        KEEPS.map(([kind, label]) => {
+        KEEPS.map(([kind, label, glyph]) => {
           const left = remainingText(minutesLeft(shown.keeps?.[kind], shown[kind], this.state.keep_expiry_minutes));
           return h(
             "span",
             { class: "row" },
+            icon(glyph),
             toggleSwitch(shown[kind], (on) => this.run(() => this.ctx.api.setAreaSlot(key, kind, zone, "", on)), label),
             left ? h("span", { class: "muted" }, left) : null,
           );
@@ -187,89 +237,13 @@ export class AreasView {
           h("p", { class: "help" }, "0 uses the house-wide limit."),
         ],
       }),
+      this.folds.section({
+        id: `${key}/${zone}/groups`,
+        tag: "h5",
+        cls: "advanced",
+        header: h("span", { class: "grow" }, "Light groups"),
+        body: this.groups.block(zone),
+      }),
     );
-  }
-
-  // Every value the state layer holds for an area, with who wrote it last and the ids that name it.
-
-  stateFold(id, slots, many) {
-    if (!slots.length) return null;
-    const diff = this.state.mirror_diff || {};
-    return this.folds.section({
-      id: `${id}/state`,
-      tag: "h5",
-      cls: "advanced",
-      byDefault: true,
-      header: [h("span", { class: "grow" }, "Held state"), h("span", { class: "muted" }, `${slots.length}`)],
-      body: h(
-        "div",
-        { class: "table-wrap" },
-        h(
-          "table",
-          { class: "state-table" },
-          h("thead", null, h("tr", null, ["State", "Value", "Changed", "By", "Entity", "House helper"].map((t) => h("th", null, t)))),
-          h(
-            "tbody",
-            null,
-            slots.map((slot) =>
-              h(
-                "tr",
-                null,
-                h("td", null, slotLabel(slot, many && slot.zone ? this.zoneName(slot.zone) : "")),
-                h("td", null, slotValue(slot), slot.key in diff ? h("span", { class: "chip warning" }, `helper: ${diff[slot.key].legacy}`) : null),
-                h("td", { title: slot.changed || "" }, agoText(slot.changed)),
-                h("td", null, slot.source || ""),
-                h("td", null, slot.entity_id ? h("code", null, slot.entity_id) : h("span", { class: "muted" }, "internal")),
-                h("td", null, slot.legacy ? h("code", null, slot.legacy) : ""),
-              ),
-            ),
-          ),
-        ),
-      ),
-    });
-  }
-
-  // Seasons and the state that belongs to no area.
-
-  houseCard() {
-    const moods = Object.entries(this.catalogue.moods || {}).filter(([, record]) => record.seasonal);
-    const slots = slotsOf(this.state.slots, "");
-    const season = Object.fromEntries(slots.filter((s) => s.kind === "season").map((s) => [s.name, s]));
-    const today = new Date();
-    return this.folds.section({
-      id: "\u0000house",
-      cls: "card",
-      header: h("span", { class: "grow" }, "House"),
-      body: [
-        h("h3", null, "Seasons"),
-        h("p", { class: "muted" }, "A seasonal mood is offered while its switch is on. Under Entities its dates set the switch, and a flip by hand holds until the dates next turn. Under Helpers and Mirror the season automation sets it."),
-        moods.length
-          ? moods.map(([name, record]) => {
-              const start = h("input", { type: "text", class: "date", value: record.window?.start || "", placeholder: "MM-DD", "aria-label": `${name} start` });
-              const end = h("input", { type: "text", class: "date", value: record.window?.end || "", placeholder: "MM-DD", "aria-label": `${name} end` });
-              const save = () => {
-                const problem = windowProblem(start.value.trim(), end.value.trim());
-                if (problem) return this.ctx.toast(problem);
-                return this.run(async () => {
-                  await this.ctx.api.setRecord("moods", name, withWindow(record, start.value.trim(), end.value.trim()));
-                  this.ctx.invalidate();
-                }, `${name} season saved`);
-              };
-              return h(
-                "div",
-                { class: "row" },
-                toggleSwitch(season[name]?.value === "on", (on) => this.run(() => this.ctx.api.setSeason(name, on), `${name} is ${on ? "offered" : "withdrawn"}`), name),
-                h("span", { class: "grow" }),
-                start,
-                h("span", null, "to"),
-                end,
-                h("span", { class: "chip" }, inWindow(record.window, today) ? "Inside its dates" : "Outside its dates"),
-                button("Save dates", save, "small"),
-              );
-            })
-          : h("p", { class: "muted" }, "No mood is marked seasonal."),
-        this.stateFold("\u0000house", slots, false),
-      ],
-    });
   }
 }

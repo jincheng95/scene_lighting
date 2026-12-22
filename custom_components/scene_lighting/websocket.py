@@ -1,4 +1,4 @@
-"""Websocket API for the panel: catalogue, decision log, light labels, preview and scene images. Every command is admin-only."""
+"""Websocket API for the panel: catalogue, decision log, lights and their labels, light groups, preview and scene images. Every command is admin-only."""
 
 from __future__ import annotations
 
@@ -11,12 +11,11 @@ from typing import Any
 import probatio
 
 from homeassistant.components import websocket_api
-from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import floor_registry as fr
 from homeassistant.helpers import label_registry as lr
 
 from . import calls
@@ -29,7 +28,9 @@ from .const import COMPUTED_MOODS, DOMAIN, SECTION_SCENES, SECTIONS
 from .decisions import decision_log
 from .image_http import image_root, prerender
 from .images import SIZES, ImagePlan, delete_photo, import_folder, list_images, plan_for, rename_photo, wave_svg
-from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, entity_labels, label_classes, label_groups, label_state, profile_from_hass, relabel
+from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, bound_pairs, entity_labels, label_classes, label_groups, label_state, profile_from_hass, relabel
+from .light_facts import ABILITIES, MAGIC_AREAS, area_of, is_group, light_facts
+from .light_groups import STANDING_KEYS, GroupError, create_custom, delete_custom, read_groups, set_standing, update_custom
 from .painters.area import tracker_parts
 from .preview import preview
 from .state import layer_of
@@ -40,7 +41,6 @@ from .steps import Run
 
 PREFIX = f"{DOMAIN}/catalogue"
 WLED_PLATFORM = "wled"
-AREA_PLATFORM = "magic_areas"
 PRESENCE_CLASSES = ("occupancy", "presence")
 LUX_CLASS = "illuminance"
 
@@ -74,6 +74,12 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_decisions,
         ws_profiles,
         ws_lights,
+        ws_lights_area,
+        ws_groups_list,
+        ws_groups_set,
+        ws_groups_create,
+        ws_groups_update,
+        ws_groups_delete,
         ws_labels_set,
         ws_preview,
         ws_images_list,
@@ -413,12 +419,12 @@ def ws_areas_suggest(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     wanted = set(msg["ha_areas"])
     found: dict[str, dict[str, list[tuple[bool, str]]]] = {zone: {"presence": [], "lux": []} for zone in msg["ha_areas"]}
     for entry in er.async_get(hass).entities.values():
-        zone = _area_of(hass, entry)
+        zone = area_of(hass, entry)
         if zone not in wanted or entry.disabled_by is not None:
             continue
         state = hass.states.get(entry.entity_id)
         device_class = entry.device_class or entry.original_device_class or (state.attributes.get("device_class") if state else None)
-        rank = (entry.platform != AREA_PLATFORM, entry.entity_id)
+        rank = (entry.platform != MAGIC_AREAS, entry.entity_id)
         if entry.domain == "binary_sensor" and device_class in PRESENCE_CLASSES:
             found[zone]["presence"].append(rank)
         elif entry.domain == "sensor" and device_class == LUX_CLASS:
@@ -477,26 +483,19 @@ def ws_profiles(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
     )
 
 
-def _area_of(hass: HomeAssistant, entry: er.RegistryEntry) -> str | None:
-    if entry.area_id:
-        return entry.area_id
-    device = dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
-    return device.area_id if device else None
-
-
 def _light(hass: HomeAssistant, entry: er.RegistryEntry) -> dict[str, Any]:
     state = hass.states.get(entry.entity_id)
     return {
         "entity_id": entry.entity_id,
         "name": state.name if state else (entry.name or entry.original_name or entry.entity_id),
         "icon": entry.icon or (state.attributes.get("icon") if state else None) or entry.original_icon,
-        "area_id": _area_of(hass, entry),
+        "area_id": area_of(hass, entry),
         "platform": entry.platform,
         "wled": entry.platform == WLED_PLATFORM,
-        "group": state is not None and state.attributes.get(ATTR_ENTITY_ID) is not None,
         "disabled": entry.disabled_by is not None,
         "state": state.state if state else None,
         "labels": sorted(entry.labels),
+        **light_facts(hass, entry),
         "profile": _profile(hass, entry.entity_id),
     }
 
@@ -505,19 +504,146 @@ def _light(hass: HomeAssistant, entry: er.RegistryEntry) -> dict[str, Any]:
 @websocket_api.require_admin
 @callback
 def ws_lights(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Every light in the entity registry with its area, platform and label state, plus the areas and label classes."""
-    entries = [e for e in er.async_get(hass).entities.values() if e.domain == "light"]
+    """Every single light in the entity registry with its area, device facts and label state, plus the areas and label classes.
+
+    Light groups are left out; `groups/list` has them.
+    """
+    entries = [e for e in er.async_get(hass).entities.values() if e.domain == "light" and not is_group(hass, e)]
+    floors = {f.floor_id: f for f in fr.async_get(hass).async_list_floors()}
     areas = sorted(ar.async_get(hass).async_list_areas(), key=lambda a: a.name.casefold())
     connection.send_result(
         msg["id"],
         {
-            "areas": [{"area_id": a.id, "name": a.name, "icon": a.icon} for a in areas],
+            "areas": [{"area_id": a.id, "name": a.name, "icon": a.icon, "floor_id": a.floor_id} for a in areas],
+            "floors": [{"floor_id": f.floor_id, "name": f.name, "icon": f.icon, "level": f.level} for f in floors.values()],
             "lights": sorted((_light(hass, e) for e in entries), key=lambda x: (x["name"].casefold(), x["entity_id"])),
             "classes": label_classes(),
             "groups": label_groups(),
+            "pairs": bound_pairs(),
+            "abilities": [{"value": v, "title": t} for v, t in ABILITIES],
             "reasons": REASON_TEXT,
         },
     )
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/lights/area",
+        probatio.Required("entity_id"): cv.entity_id,
+        probatio.Required("area_id"): probatio.Any(None, str),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_lights_area(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Put one light in an area. None lets it follow its device again."""
+    registry = er.async_get(hass)
+    entry = registry.async_get(msg["entity_id"])
+    if entry is None or entry.domain != "light":
+        connection.send_error(msg["id"], ERR_NOT_FOUND, f"No light {msg['entity_id']!r} in the entity registry")
+        return
+    if msg["area_id"] is not None and ar.async_get(hass).async_get_area(msg["area_id"]) is None:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, f"No area {msg['area_id']!r}")
+        return
+    entry = registry.async_update_entity(entry.entity_id, area_id=msg["area_id"])
+    connection.send_result(msg["id"], {"light": _light(hass, entry)})
+
+
+# --- Light groups --------------------------------------------------------------------
+
+
+def _groups(hass: HomeAssistant, store: CatalogueStore) -> dict[str, Any]:
+    return read_groups(hass, store.catalogue.areas)
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/groups/list"})
+@websocket_api.require_admin
+@callback
+def ws_groups_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """The Magic Areas groups and the custom light groups of every area."""
+    if (store := _store(hass, connection, msg)) is not None:
+        connection.send_result(msg["id"], _groups(hass, store))
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/groups/set",
+        probatio.Required("area_id"): str,
+        probatio.Required("group"): probatio.In(STANDING_KEYS),
+        probatio.Required("members"): [cv.entity_id],
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_groups_set(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Write the members of one Magic Areas group."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        set_standing(hass, msg["area_id"], msg["group"], msg["members"])
+    except GroupError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    connection.send_result(msg["id"], _groups(hass, store))
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/groups/create",
+        probatio.Required("area_id"): str,
+        probatio.Required("name"): str,
+        probatio.Required("members"): [cv.entity_id],
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_groups_create(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Create a custom light group."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        group_id = await create_custom(hass, msg["area_id"], msg["name"], msg["members"])
+    except GroupError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    connection.send_result(msg["id"], {**_groups(hass, store), "created": group_id})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/groups/update",
+        probatio.Required("group_id"): str,
+        probatio.Optional("name"): str,
+        probatio.Optional("members"): [cv.entity_id],
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_groups_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Rename a custom light group or change its members."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        await update_custom(hass, msg["group_id"], name=msg.get("name"), members=msg.get("members"))
+    except GroupError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    connection.send_result(msg["id"], _groups(hass, store))
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/groups/delete", probatio.Required("group_id"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_groups_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Delete a custom light group. The Magic Areas groups have no such command."""
+    if (store := _store(hass, connection, msg)) is None:
+        return
+    try:
+        await delete_custom(hass, msg["group_id"])
+    except GroupError as err:
+        connection.send_error(msg["id"], ERR_INVALID, str(err))
+        return
+    connection.send_result(msg["id"], _groups(hass, store))
 
 
 def _ensure_label(hass: HomeAssistant, label_id: str) -> bool:

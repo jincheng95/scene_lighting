@@ -1,6 +1,8 @@
 // Reusable form controls built from native inputs.
 
-import { h } from "./dom.js";
+import { h, select } from "./dom.js";
+import { icon } from "./icons.js";
+import { DAYS, MONTHS } from "./areas.js";
 import { parseNumber } from "./labels.js";
 import { hexToRgb, rgbToHex } from "./scene.js";
 
@@ -36,6 +38,75 @@ export function rangeInput({ value, min, max, step = 1, numberMin, numberMax, di
   wrap.number = num;
   wrap.range = rng;
   return wrap;
+}
+
+// One slider with a floor thumb and a ceiling thumb. The thumbs never cross.
+// `highMin` is the lowest ceiling the class accepts. `onCommit` gets the side
+// that moved, "low" or "high", and its value.
+
+export function dualRange({ low, high, min, max, step = 1, highMin = min, disabled, label, onInput, onCommit }) {
+  const thumb = (side, value, text) => h("input", { type: "range", class: side, min, max, step, value, disabled, "aria-label": `${label} ${text}` });
+  const lowEl = thumb("low", low, "floor");
+  const highEl = thumb("high", high, "ceiling");
+  const wrap = h("div", { class: "dual" }, h("span", { class: "dual-track" }), lowEl, highEl);
+  const share = (value) => `${((value - min) / (max - min)) * 100}%`;
+  const paint = () => {
+    wrap.style.setProperty("--low", share(Number(lowEl.value)));
+    wrap.style.setProperty("--high", share(Number(highEl.value)));
+
+    // Two thumbs at the top end: the floor must stay reachable.
+
+    lowEl.classList.toggle("front", Number(lowEl.value) > (min + max) / 2);
+  };
+  lowEl.addEventListener("input", () => {
+    if (Number(lowEl.value) > Number(highEl.value)) lowEl.value = highEl.value;
+    paint();
+    onInput?.(Number(lowEl.value), Number(highEl.value));
+  });
+  highEl.addEventListener("input", () => {
+    const least = Math.max(highMin, Number(lowEl.value));
+    if (Number(highEl.value) < least) highEl.value = String(least);
+    paint();
+    onInput?.(Number(lowEl.value), Number(highEl.value));
+  });
+  lowEl.addEventListener("change", () => onCommit?.("low", Number(lowEl.value)));
+  highEl.addEventListener("change", () => onCommit?.("high", Number(highEl.value)));
+  paint();
+  wrap.low = lowEl;
+  wrap.high = highEl;
+  return wrap;
+}
+
+// A month and a day, for a date that comes back every year. `value` is MM-DD
+// or empty; `onChange` gets the same. While one half is unset it gets that half
+// alone, such as "10-", which no date check accepts.
+
+export function monthDay(value, onChange, label) {
+  let [month, day] = value ? value.split("-") : ["", ""];
+  const wrap = h("span", { class: "month-day", role: "group", "aria-label": label });
+  const changed = () => onChange(month || day ? `${month}-${day}` : "");
+  const draw = () => {
+    const last = DAYS[Number(month) - 1] || 31;
+    if (day && Number(day) > last) day = String(last);
+    wrap.replaceChildren(
+      select([{ value: "", text: "Month" }, ...MONTHS.map((text, i) => ({ value: String(i + 1).padStart(2, "0"), text }))], month, (v) => ((month = v), draw(), changed()), { "aria-label": `${label} month` }),
+      select([{ value: "", text: "Day" }, ...Array.from({ length: last }, (_, i) => ({ value: String(i + 1).padStart(2, "0"), text: String(i + 1) }))], day, (v) => ((day = v), changed()), { "aria-label": `${label} day` }),
+    );
+  };
+  draw();
+  return wrap;
+}
+
+// A chip that opens something. Inside a `summary` it does not toggle it.
+
+export function linkChip(content, onclick, { kind = "", ...props } = {}) {
+  return h("button", { class: `chip link ${kind}`.trim(), type: "button", ...props, onclick: (ev) => (ev.preventDefault(), ev.stopPropagation(), onclick()) }, content);
+}
+
+// A small text button with an icon.
+
+export function iconButton(name, text, onclick, kind = "", props = {}) {
+  return button([icon(name), text], onclick, `small with-icon ${kind}`.trim(), props);
 }
 
 // A colour picker with its hex value beside it.

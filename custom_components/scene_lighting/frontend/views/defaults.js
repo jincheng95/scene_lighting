@@ -11,6 +11,7 @@ import { button, toggleSwitch } from "../lib/controls.js";
 import { clone, deepEqual } from "../lib/diff.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
+import { areaIcon } from "../lib/icons.js";
 import { sampleScene, svgDataUrl } from "../lib/images.js";
 import { parseServerError, validateDefaultRoles } from "../lib/scene.js";
 import { roleEditor } from "./role-editor.js";
@@ -389,6 +390,7 @@ export class DefaultsView {
           h(
             "div",
             { class: "row" },
+            areaIcon({ area_id: area }, this.ctx.hass()),
             h("span", { class: "field-label" }, "Area id"),
             h("input", {
               type: "text",

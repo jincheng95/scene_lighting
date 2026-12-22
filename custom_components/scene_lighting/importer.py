@@ -193,7 +193,6 @@ _OVERRIDE_VARIABLES = {"bri_min": "al_bri_min_ov", "bri_max": "al_bri_max_ov", "
 
 PIPELINE_SCRIPTS = (
     "paint_adaptive_lighting",
-    "paint_area_matter_adaptive",
     "apply_scene_preset_body",
     "apply_wled_area",
     "wled_exact_preset_release",

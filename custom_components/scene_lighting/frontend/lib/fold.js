@@ -25,8 +25,9 @@ export class Folds {
 
   // `tag` is the heading level; `cls` styles the wrapper (a card, say).
   // `open` forces the body open without storing a choice, as a search does.
+  // `aside` sits beside the header button, for a link of its own.
 
-  section({ id, header, body, byDefault = false, tag = "h2", cls = "", open = false }) {
+  section({ id, header, body, byDefault = false, tag = "h2", cls = "", open = false, aside = null }) {
     const bodyId = `fold-${++serial}`;
     const collapsed = !open && this.state.isCollapsed(id, byDefault);
     const btn = h(
@@ -42,7 +43,13 @@ export class Folds {
       this.state.set(id, next);
     });
     this.shown.set(id, { btn, content });
-    return h("section", { class: `fold ${cls}`.trim() }, h(tag, { class: "fold-title" }, btn), content);
+    return h("section", { class: `fold ${cls}`.trim() }, h(tag, { class: aside ? "fold-title has-aside" : "fold-title" }, btn, aside), content);
+  }
+
+  // Open one section at the next redraw.
+
+  reveal(id) {
+    this.state.set(id, false);
   }
 
   apply(btn, content, collapsed) {

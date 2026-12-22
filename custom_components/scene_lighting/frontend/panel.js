@@ -4,7 +4,7 @@
 // Every view talks to the integration over its websocket commands.
 
 import { Api, errorText } from "./lib/api.js";
-import { h, replace } from "./lib/dom.js";
+import { fire, h, replace } from "./lib/dom.js";
 import { STYLES } from "./lib/styles.js";
 import { svgPath } from "./lib/icons.js";
 import { AreaDialog } from "./views/area-dialog.js";
@@ -12,6 +12,7 @@ import { AreasView } from "./views/areas.js";
 import { DecisionsView } from "./views/decisions.js";
 import { DefaultsView } from "./views/defaults.js";
 import { GroupView } from "./views/group.js";
+import { HouseView } from "./views/house.js";
 import { LightsView } from "./views/lights.js";
 import { PreviewView } from "./views/preview.js";
 import { SceneEditorView } from "./views/scene-editor.js";
@@ -42,6 +43,7 @@ const TABS = [
     id: "settings",
     title: "Settings",
     parts: [
+      { id: "house", title: "House", View: HouseView },
       { id: "defaults", title: "Defaults", View: DefaultsView },
       { id: "transfer", title: "Import / export", View: TransferView },
     ],
@@ -131,6 +133,8 @@ class SceneLightingPanel extends HTMLElement {
       hass: () => this._hass,
       open: (tab, params) => this._open(tab, params || {}),
       close: () => this._closeDialog(),
+      ha: (path) => this._leave(path),
+      entity: (entityId, view) => fire(this, "hass-more-info", { entityId, ...(view ? { view } : {}) }),
       toast: (text) => this._toast(text),
       catalogue: (force) => this._loadCatalogue(force),
       lights: (force) => this._loadLights(force),
@@ -240,6 +244,14 @@ class SceneLightingPanel extends HTMLElement {
 
   _toggleMenu() {
     this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }));
+  }
+
+  // A Home Assistant page outside the panel.
+
+  _leave(path) {
+    if (this._anyDirty() && !window.confirm("Discard unsaved changes?")) return;
+    history.pushState(null, "", path);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
   }
 
   _anyDirty() {

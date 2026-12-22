@@ -1,8 +1,9 @@
 // Preview: what the resolvers and the adaptive planner give for a mood and
 // scene over an area's lights. The backend calls no light service.
 
-import { button, swatch } from "../lib/controls.js";
+import { button, linkChip, swatch } from "../lib/controls.js";
 import { errorBox, h, replace } from "../lib/dom.js";
+import { areaIcon, lightIcon, moodIcon } from "../lib/icons.js";
 import { ROLES } from "../lib/scene.js";
 
 const KIND_TEXT = { wled_master: "WLED master", wled_segment: "WLED segment", rgb: "colour", brightness_only: "brightness only" };
@@ -56,6 +57,7 @@ export class PreviewView {
         h(
           "div",
           { class: "row" },
+          moodIcon(this.mood, this.catalogue.moods[this.mood]),
           h("select", { "aria-label": "Mood", onchange: (ev) => ((this.mood = ev.target.value), (this.scene = ""), this.render()) }, moods.map((m) => h("option", { value: m, selected: m === this.mood }, m))),
           h("select", { "aria-label": "Scene", onchange: (ev) => (this.scene = ev.target.value) }, scenes.map((s) => h("option", { value: s, selected: s === this.scene }, s))),
           h(
@@ -87,8 +89,10 @@ export class PreviewView {
   renderResult() {
     const r = this.result;
     const p = r.scene_preset;
+    const area = this.lights.areas.find((a) => a.area_id === r.area);
     replace(
       this.resultEl,
+      area ? h("p", { class: "row" }, linkChip([areaIcon(area, this.ctx.hass()), area.name], () => this.ctx.open("areas", { area: area.area_id }))) : null,
       r.found ? null : h("div", { class: "banner warning" }, `${r.scene} is not in the catalogue. The resolvers answer with an empty preset, as the scripts do.`),
       h(
         "div",
@@ -176,10 +180,15 @@ export class PreviewView {
           "table",
           null,
           h("thead", null, h("tr", null, h("th", null, "Lights"), h("th", null, "Data"))),
-          h("tbody", null, a.calls.map((c) => h("tr", null, h("td", null, c.entity_ids.join(", ")), h("td", null, h("code", null, paintText(c.data)))))),
+          h("tbody", null, a.calls.map((c) => h("tr", null, h("td", null, h("div", { class: "row" }, c.entity_ids.map((id) => this.lightChip(id)))), h("td", null, h("code", null, paintText(c.data)))))),
         ),
       ),
     );
+  }
+
+  lightChip(id) {
+    const light = this.lights.lights.find((l) => l.entity_id === id) || { entity_id: id, name: id };
+    return linkChip([lightIcon(light, this.ctx.hass()), light.name], () => this.ctx.open("lights", { entity_id: id }), { title: id });
   }
 
   sceneCard(s) {
@@ -215,7 +224,7 @@ export class PreviewView {
               h(
                 "tr",
                 null,
-                h("td", null, l.name, h("div", { class: "muted" }, l.entity_id)),
+                h("td", null, this.lightChip(l.entity_id), h("div", { class: "muted" }, l.entity_id)),
                 h("td", null, KIND_TEXT[l.kind] || l.kind, l.roles.length ? h("div", { class: "muted" }, l.roles.join(", ")) : null),
                 h(
                   "td",
@@ -228,7 +237,6 @@ export class PreviewView {
                   null,
                   h("div", { class: "row" }, l.flags.map((f) => h("span", { class: "chip" }, f))),
                   l.invalid.map((i) => h("div", { class: "chip warning" }, `${i.labels.join(", ")} ignored`)),
-                  h("button", { class: "btn small", type: "button", onclick: () => this.ctx.open("lights", { entity_id: l.entity_id }) }, "Labels"),
                 ),
               ),
             ),

@@ -7,6 +7,7 @@ import { button, datalist, textInput, toggleSwitch } from "../lib/controls.js";
 import { areaProblems, areaRecord, keyFromName, ownedZones } from "../lib/areas.js";
 import { deepEqual } from "../lib/diff.js";
 import { errorBox, field, h, replace } from "../lib/dom.js";
+import { areaIcon } from "../lib/icons.js";
 
 export class AreaDialog {
   constructor(ctx) {
@@ -56,9 +57,9 @@ export class AreaDialog {
 
   async loadHaAreas() {
     const live = this.ctx.hass()?.areas;
-    if (live && Object.keys(live).length) return Object.values(live).map((a) => ({ id: a.area_id, name: a.name }));
+    if (live && Object.keys(live).length) return Object.values(live).map((a) => ({ id: a.area_id, name: a.name, icon: a.icon }));
     const { areas } = await this.ctx.lights();
-    return areas.map((a) => ({ id: a.area_id, name: a.name }));
+    return areas.map((a) => ({ id: a.area_id, name: a.name, icon: a.icon }));
   }
 
   // Candidates for the zones' sensor fields. `fill` writes the first one into an empty field.
@@ -135,8 +136,13 @@ export class AreaDialog {
             return h(
               "li",
               { class: "zone-pick" },
-              toggleSwitch(on, (next) => this.toggleZone(area.id, next), area.name, { disabled: Boolean(taken) }),
-              taken ? h("span", { class: "muted" }, `in ${taken}`) : null,
+              h(
+                "div",
+                { class: "row" },
+                areaIcon({ area_id: area.id, icon: area.icon }, this.ctx.hass()),
+                toggleSwitch(on, (next) => this.toggleZone(area.id, next), area.name, { disabled: Boolean(taken) }),
+                taken ? h("span", { class: "muted" }, `in ${taken}`) : null,
+              ),
               on ? this.sensorFields(area.id) : null,
             );
           }),

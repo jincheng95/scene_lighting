@@ -48,12 +48,18 @@ export function members(meta, labels) {
   return labels.filter((l) => ids.includes(l));
 }
 
+// Floor and ceiling classes that bound the same level, as in labels.py.
+
+const BOUND_PAIRS = [
+  ["bri_floor", "bri_ceiling"],
+  ["task_floor", "task_ceiling"],
+];
+
 // Per-class state from raw labels, the same rules the backend applies. The
 // dev harness uses it; the panel reads the backend's own `classes` state.
 
 export function classState(classes, labels) {
   const out = {};
-  const byKey = Object.fromEntries(classes.map((c) => [c.key, c]));
   for (const meta of classes) {
     const own = members(meta, labels);
     const state = { labels: own, value: null, status: STATUS.UNSET };
@@ -75,10 +81,12 @@ export function classState(classes, labels) {
     }
     out[meta.key] = state;
   }
-  const floor = out.bri_floor;
-  const ceiling = out.bri_ceiling;
-  if (byKey.bri_floor && floor.status === STATUS.SET && ceiling?.status === STATUS.SET && floor.value > ceiling.value) {
-    out.bri_floor = { ...floor, value: null, status: STATUS.INVALID, reason: "floor_above_ceiling", candidates: [floor.value] };
+  for (const [low, high] of BOUND_PAIRS) {
+    const floor = out[low];
+    const ceiling = out[high];
+    if (floor?.status === STATUS.SET && ceiling?.status === STATUS.SET && floor.value > ceiling.value) {
+      out[low] = { ...floor, value: null, status: STATUS.INVALID, reason: "floor_above_ceiling", candidates: [floor.value] };
+    }
   }
   return out;
 }
@@ -126,10 +134,11 @@ export function formatValue(meta, value) {
 // Lights grouped by area, filtered by a search query. Areas keep the
 // backend's order; lights with no area come last.
 
-export function groupLights(lights, areas, query = "", { onlyIssues = false } = {}) {
+export function groupLights(lights, areas, query = "", { onlyIssues = false, ...facets } = {}) {
   const q = query.trim().toLowerCase();
   const match = (l) =>
-    !q || l.entity_id.toLowerCase().includes(q) || String(l.name).toLowerCase().includes(q) || l.labels.some((x) => x.toLowerCase().includes(q));
+    matchesFacets(l, facets) &&
+    (!q || l.entity_id.toLowerCase().includes(q) || String(l.name).toLowerCase().includes(q) || l.labels.some((x) => x.toLowerCase().includes(q)));
   const issue = (l) => hasIssue(l);
   const groups = [];
   const known = new Set(areas.map((a) => a.area_id));
@@ -139,6 +148,36 @@ export function groupLights(lights, areas, query = "", { onlyIssues = false } = 
     if (shown.length) groups.push({ area_id: area.area_id, name: area.name, icon: area.icon || null, lights: shown });
   }
   return groups;
+}
+
+// The white range of a light with adjustable white, or an empty string.
+
+export function whiteRange(light) {
+  return (light.abilities || []).includes("white_range") && light.min_kelvin && light.max_kelvin ? `${light.min_kelvin}–${light.max_kelvin} K` : "";
+}
+
+const FACETS = {
+  ability: (l) => l.abilities || [],
+  whites: (l) => [whiteRange(l)].filter(Boolean),
+  maker: (l) => [l.maker].filter(Boolean),
+  protocol: (l) => [l.protocol].filter(Boolean),
+};
+
+export function matchesFacets(light, chosen) {
+  return Object.entries(FACETS).every(([key, read]) => !chosen[key] || read(light).includes(chosen[key]));
+}
+
+// The choices of one filter with how many lights each would show under the other filters.
+
+export function facetOptions(lights, facet, chosen = {}, titles = null) {
+  const others = { ...chosen, [facet]: "" };
+  const counts = new Map();
+  for (const light of lights) {
+    const shown = matchesFacets(light, others);
+    for (const value of FACETS[facet](light)) counts.set(value, (counts.get(value) || 0) + (shown ? 1 : 0));
+  }
+  const values = titles ? titles.filter((t) => counts.has(t.value)) : [...counts.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((value) => ({ value, title: value }));
+  return values.map(({ value, title }) => ({ value, text: `${title} (${counts.get(value)})` }));
 }
 
 export function hasIssue(light) {
@@ -154,12 +193,24 @@ export function writeSummary(done) {
   return parts.length ? parts.join(", ") : "no change";
 }
 
-// The classes the editor shows for one light. A class the painters read on
-// WLED lights only is hidden on other lights, unless the light carries one
-// of its labels; then it shows with a note.
+// Which lights the painters read a class on, by its `applies_to`.
+
+const APPLIES = {
+  all: () => true,
+  wled: (l) => Boolean(l.wled),
+  colour: (l) => (l.abilities || []).includes("colour"),
+  white_only: (l) => !(l.abilities || []).includes("colour"),
+  white_channel: (l) => (l.abilities || []).includes("white_channel"),
+  zoned: (l) => Boolean(l.zoned),
+};
+
+// The classes the editor shows for one light. A class the painters do not read
+// on this light is hidden, unless the light carries one of its labels; then it
+// shows with a note.
 
 export function classesFor(classes, light, states) {
+  const applies = (m) => (APPLIES[m.applies_to] || APPLIES.all)(light);
   return classes
-    .filter((m) => m.applies_to !== "wled" || light.wled || (states[m.key]?.labels || []).length > 0)
-    .map((m) => ({ meta: m, note: m.applies_to === "wled" && !light.wled ? "This light is not a WLED light, so the painters ignore this label. Clear it to tidy up." : "" }));
+    .filter((m) => applies(m) || (states[m.key]?.labels || []).length > 0)
+    .map((m) => ({ meta: m, note: applies(m) ? "" : "The painters ignore this setting on this kind of light. Clear it to tidy up." }));
 }

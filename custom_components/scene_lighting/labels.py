@@ -11,7 +11,7 @@ decides their validity for every painter.
 - The number must sit in the class range of `VALUE_CLASSES`.
 - A light carries at most one label of a class. Two or more make the class
   ineffective for that light, whatever their values.
-- A `bri_floor` above a `bri_ceiling` on the same light is ignored.
+- A floor above its ceiling on the same light is ignored.
 
 An invalid label has no effect. The profile lists it under `invalid`, and
 `profile_from_hass` logs each invalid configuration once per light.
@@ -40,7 +40,6 @@ LIGHT_NO_AUTO = "light_no_auto"
 MAGIC_AREA_GROUP = "magic_area_group"
 LIGHT_NO_ADAPTIVE = "light_no_adaptive"
 LIGHT_SLEEP = "light_sleep"
-MATTER = "matter"
 WLED_MASTER = "wled_master"
 WLED_EXACT_PRESET = "wled_exact_preset"
 SCENE_DOMINANT_COLOUR_ONLY = "scene_dominant_colour_only"
@@ -74,12 +73,17 @@ VALUE_CLASSES: tuple[ValueClass, ...] = (
     ValueClass("bri_ceiling", 20, 100),
     ValueClass("bri_floor", 1, 100),
     ValueClass("task_floor", 1, 100),
+    ValueClass("task_ceiling", 1, 100),
     ValueClass("ct_scale", 1, 100),
     ValueClass("ct_shift", 1, None),
     ValueClass("bri_scale", 1, 100),
     ValueClass("lut_correction", 1500, 7000),
 )
 CLASS_BY_NAME = {c.name: c for c in VALUE_CLASSES}
+
+# Floor and ceiling classes that bound the same level.
+
+BOUND_PAIRS = (("bri_floor", "bri_ceiling"), ("task_floor", "task_ceiling"))
 
 REASON_DUPLICATE = "duplicate"
 REASON_NOT_A_NUMBER = "not_a_number"
@@ -118,10 +122,10 @@ def parse_values(labels: Iterable[str]) -> tuple[dict[str, int], tuple[InvalidLa
             invalid.append(InvalidLabels(vc.name, members, REASON_OUT_OF_RANGE))
         else:
             values[vc.name] = int(tail)
-    floor, ceiling = values.get("bri_floor"), values.get("bri_ceiling")
-    if floor is not None and ceiling is not None and floor > ceiling:
-        del values["bri_floor"]
-        invalid.append(InvalidLabels("bri_floor", tuple(lb for lb in lbs if lb.startswith("bri_floor_")), REASON_FLOOR_ABOVE_CEILING))
+    for low, high in BOUND_PAIRS:
+        if low in values and high in values and values[low] > values[high]:
+            del values[low]
+            invalid.append(InvalidLabels(low, tuple(lb for lb in lbs if lb.startswith(CLASS_BY_NAME[low].prefix)), REASON_FLOOR_ABOVE_CEILING))
     return values, tuple(invalid)
 
 
@@ -143,6 +147,7 @@ class LightProfile:
     ct_shift: int = 0
     bri_scale: int = 0
     task_floor: int = 0
+    task_ceiling: int = 0
     invalid: tuple[InvalidLabels, ...] = field(default=())
 
     fixed_ct: bool = False
@@ -150,7 +155,6 @@ class LightProfile:
     magic_area_group: bool = False
     no_adaptive: bool = False
     sleep: bool = False
-    matter: bool = False
     wled_master: bool = False
     wled_exact_preset: bool = False
     dominant_colour_only: bool = False
@@ -182,6 +186,7 @@ class LightProfile:
                 "bri_ceiling": self.bri_ceiling,
                 "bri_floor": self.bri_floor,
                 "task_floor": self.task_floor,
+                "task_ceiling": self.task_ceiling,
                 "ct_scale": self.ct_scale,
                 "ct_shift": self.ct_shift,
                 "bri_scale": self.bri_scale,
@@ -196,7 +201,6 @@ class LightProfile:
                     ("magic_area_group", self.magic_area_group),
                     ("no_adaptive", self.no_adaptive),
                     ("sleep", self.sleep),
-                    ("matter", self.matter),
                     ("wled_master", self.wled_master),
                     ("wled_exact_preset", self.wled_exact_preset),
                     ("dominant_colour_only", self.dominant_colour_only),
@@ -232,13 +236,13 @@ def build_profile(
         ct_shift=values.get("ct_shift", 0),
         bri_scale=values.get("bri_scale", 0),
         task_floor=values.get("task_floor", 0),
+        task_ceiling=values.get("task_ceiling", 0),
         invalid=invalid,
         fixed_ct=bool(ids.intersection(FIXED_CT_LABELS)),
         no_auto=LIGHT_NO_AUTO in ids,
         magic_area_group=MAGIC_AREA_GROUP in ids,
         no_adaptive=LIGHT_NO_ADAPTIVE in ids,
         sleep=LIGHT_SLEEP in ids,
-        matter=MATTER in ids,
         wled_master=WLED_MASTER in ids,
         wled_exact_preset=WLED_EXACT_PRESET in ids,
         dominant_colour_only=SCENE_DOMINANT_COLOUR_ONLY in ids,
@@ -319,10 +323,11 @@ def adaptive_level(
 def scene_warm_pct(profile: LightProfile, warm: int, in_ct_fixed: bool) -> int:
     """ASPB CT warm-dim level for a brightness-only light, in percent.
 
-    A fixed-CT light starts at the scene's `warm`; any light rises to its task
-    floor. A lit level rises to `bri_floor`, then the ceiling caps it.
+    A fixed-CT light starts at the scene's `warm`. The task floor and ceiling
+    bound that level first, then `bri_floor` and `bri_ceiling`.
     """
     p = max(warm if in_ct_fixed else 0, profile.task_floor)
+    p = min(p, profile.task_ceiling) if profile.task_ceiling else p
     p = max(p, profile.bri_floor) if p > 0 else 0
     return min(p, profile.bri_ceiling) if profile.bri_ceiling else p
 
@@ -344,7 +349,6 @@ def scene_level(profile: LightProfile, sp_brightness: int) -> int:
     return b
 
 
-
 # --- Label classes for the panel ------------------------------------------------
 #
 # One entry per editable class. The panel reads ranges, steps, groups and texts
@@ -357,6 +361,10 @@ KIND_ENUM = "enum"
 
 APPLIES_ALL = "all"
 APPLIES_WLED = "wled"
+APPLIES_COLOUR = "colour"
+APPLIES_WHITE_ONLY = "white_only"
+APPLIES_WHITE_CHANNEL = "white_channel"
+APPLIES_ZONED = "zoned"
 
 GROUP_LEVELS = "levels"
 GROUP_BEHAVIOUR = "behaviour"
@@ -366,7 +374,7 @@ GROUP_WLED = "wled"
 
 LABEL_GROUPS: tuple[tuple[str, str], ...] = (
     (GROUP_LEVELS, "Brightness and colour"),
-    (GROUP_BEHAVIOUR, "Behaviour"),
+    (GROUP_BEHAVIOUR, "Behaviour in scenes"),
     (GROUP_WLED, "WLED"),
 )
 
@@ -392,7 +400,8 @@ class LabelClass:
     A toggle owns a set of label ids and is on when the light carries any of
     them; turning it on writes the first. An enum owns a set of label ids, of
     which a light should carry one. `applies_to` names the lights the painters
-    read the class on: every light, or WLED lights.
+    read the class on, one of the `APPLIES_*` kinds. `neutral` is the value at
+    which a numeric class does nothing, so the panel clears the label there.
     """
 
     key: str
@@ -406,6 +415,8 @@ class LabelClass:
     choice_titles: tuple[str, ...] = ()
     slider: tuple[int, int, int] | None = None
     start: int | None = None
+    neutral: int | None = None
+    icon: str = ""
     conflict: str = ""
     applies_to: str = APPLIES_ALL
 
@@ -448,6 +459,7 @@ class LabelClass:
             "explanation": self.explanation,
             "absent": self.absent,
             "applies_to": self.applies_to,
+            "icon": self.icon,
         }
         if self.kind == KIND_NUMERIC:
             vc = CLASS_BY_NAME[self.key]
@@ -462,6 +474,7 @@ class LabelClass:
                 "slider_max": high,
                 "slider_step": step,
                 "start": start,
+                "neutral": self.neutral,
                 "range_text": vc.range_text,
                 "label_pattern": f"{vc.prefix}<n>",
             }
@@ -478,136 +491,155 @@ LABEL_CLASSES: tuple[LabelClass, ...] = (
         "bri_ceiling",
         KIND_NUMERIC,
         "Brightness ceiling",
-        "Caps this light's brightness in adaptive and scene paints.",
-        "Without it, the light can reach full brightness.",
+        "The light never goes above this level.",
+        "",
         GROUP_LEVELS,
         unit="%",
         start=80,
+        icon="mdi:arrow-collapse-up",
+        neutral=100,
     ),
     LabelClass(
         "bri_floor",
         KIND_NUMERIC,
         "Brightness floor",
-        "Keeps a lit light at or above this level, except in Glow and Sleep.",
-        "Without it, the light follows the target down.",
+        "A lit light never goes below this level, except in Glow and Sleep.",
+        "",
         GROUP_LEVELS,
         unit="%",
         start=10,
+        icon="mdi:arrow-collapse-down",
+        neutral=0,
     ),
     LabelClass(
         "task_floor",
         KIND_NUMERIC,
         "Task floor",
-        "Keeps a brightness-only light on at this level in colour scenes.",
-        "Without it, the light may go dark in colour scenes.",
+        "A white-only overhead light stays on at this level or more in colour scenes.",
+        "",
         GROUP_LEVELS,
         unit="%",
         start=20,
+        icon="mdi:desk-lamp",
+        neutral=0,
+        applies_to=APPLIES_WHITE_ONLY,
+    ),
+    LabelClass(
+        "task_ceiling",
+        KIND_NUMERIC,
+        "Task ceiling",
+        "A white-only overhead light stays at this level or less in colour scenes.",
+        "",
+        GROUP_LEVELS,
+        unit="%",
+        start=60,
+        icon="mdi:desk-lamp",
+        neutral=100,
+        applies_to=APPLIES_WHITE_ONLY,
     ),
     LabelClass(
         "ct_scale",
         KIND_NUMERIC,
-        "White-channel brightness scale",
-        "Scales this light's adaptive brightness to this share of the target.",
-        "Without it, the light takes the area's adaptive level.",
+        "White brightness scale",
+        "Under Adaptive, the light runs at this share of the area's brightness.",
+        "",
         GROUP_LEVELS,
         unit="%",
         start=70,
+        icon="mdi:brightness-percent",
+        neutral=100,
     ),
     LabelClass(
         "ct_shift",
         KIND_NUMERIC,
         "Colour temperature shift",
-        "Paints this light this many Kelvin warmer than the adaptive target.",
-        "Without it, the light takes the adaptive colour temperature.",
+        "Under Adaptive, the light runs this much warmer, down to its own warmest white.",
+        "",
         GROUP_LEVELS,
         unit="K",
         slider=(50, 2000, 50),
         start=300,
+        icon="mdi:thermometer-minus",
+        neutral=0,
     ),
     LabelClass(
         "bri_scale",
         KIND_NUMERIC,
         "Uplighter zone scale",
-        "Scales brightness for the uplighter zone painter, which runs outside this integration.",
-        "Without it, zones paint at full scale.",
+        "Balances this lamp zone against the others; only the zone painter script reads it.",
+        "",
         GROUP_LEVELS,
         unit="%",
         start=70,
+        icon="mdi:tune-vertical",
+        neutral=100,
+        applies_to=APPLIES_ZONED,
     ),
     LabelClass(
         "lut_correction",
         KIND_NUMERIC,
         "White LED colour temperature",
-        "The Kelvin of an RGBW strip's white LEDs, for calibrated adaptive colour.",
-        "Without it, adaptive paint sends a plain colour temperature.",
+        "The rating of an RGBW strip's white LEDs, used under Adaptive instead of the shift.",
+        "",
         GROUP_LEVELS,
         unit="K",
         slider=(1500, 7000, 50),
         start=2700,
+        icon="mdi:led-strip",
+        applies_to=APPLIES_WHITE_CHANNEL,
     ),
     LabelClass(
         "fixed_ct",
         KIND_TOGGLE,
-        "Fixed warm white (brightness only)",
-        "In scenes this light dims to the scene's warm level instead of showing colour.",
-        "Without it, the light stays dark in scenes unless a task floor holds it on.",
+        "Warm fill in colour scenes",
+        "A white-only overhead light joins colour scenes at the scene's warm level.",
+        "Off, it goes dark.",
         GROUP_BEHAVIOUR,
         labels=FIXED_CT_LABELS,
+        icon="mdi:candle",
+        applies_to=APPLIES_WHITE_ONLY,
     ),
     LabelClass(
         LIGHT_SLEEP,
         KIND_TOGGLE,
         "Sleep light",
-        "Stays on as a night light under Adaptive:Sleep while the rest go off.",
-        "Without it, the light goes off in Sleep.",
+        "Stays on as a night light in Sleep.",
+        "Off, it goes dark, except in areas whose Sleep paints every light.",
         GROUP_BEHAVIOUR,
         labels=(LIGHT_SLEEP,),
+        icon="mdi:power-sleep",
     ),
     LabelClass(
         LIGHT_NO_AUTO,
         KIND_TOGGLE,
         "Manual only",
-        "The area painter leaves this light alone, so only you turn it on.",
+        "Scenes and Adaptive leave this light alone.",
         "",
         GROUP_BEHAVIOUR,
         labels=(LIGHT_NO_AUTO,),
+        icon="mdi:hand-back-right",
     ),
     LabelClass(
         LIGHT_NO_ADAPTIVE,
         KIND_TOGGLE,
-        "No adaptive",
-        "Under Adaptive, a WLED segment turns off and the Matter step skips the light.",
+        "Off under Adaptive",
+        "A segment with a role turns off under Adaptive and lights in scenes only.",
         "",
-        GROUP_BEHAVIOUR,
+        GROUP_WLED,
         labels=(LIGHT_NO_ADAPTIVE,),
+        applies_to=APPLIES_WLED,
+        icon="mdi:theme-light-dark",
     ),
     LabelClass(
         SCENE_DOMINANT_COLOUR_ONLY,
         KIND_TOGGLE,
         "Dominant colour only",
-        "Takes the scene's dominant colour instead of joining the palette shuffle.",
+        "Always takes the scene's main colour, not a random one from its palette.",
         "",
         GROUP_BEHAVIOUR,
         labels=(SCENE_DOMINANT_COLOUR_ONLY,),
-    ),
-    LabelClass(
-        MATTER,
-        KIND_TOGGLE,
-        "Matter light",
-        "Paints this light in a separate Matter step after the main paint.",
-        "",
-        GROUP_BEHAVIOUR,
-        labels=(MATTER,),
-    ),
-    LabelClass(
-        MAGIC_AREA_GROUP,
-        KIND_TOGGLE,
-        "Magic Areas group",
-        "Marks a group entity, so the area painter leaves it out.",
-        "",
-        GROUP_BEHAVIOUR,
-        labels=(MAGIC_AREA_GROUP,),
+        icon="mdi:eyedropper",
+        applies_to=APPLIES_COLOUR,
     ),
     LabelClass(
         "wled_role",
@@ -620,6 +652,7 @@ LABEL_CLASSES: tuple[LabelClass, ...] = (
         choice_titles=("Featured", "Ambient", "Functional"),
         conflict="Several roles, so the segment is painted once per role and the last of featured, ambient, functional wins.",
         applies_to=APPLIES_WLED,
+        icon="mdi:led-strip-variant",
     ),
     LabelClass(
         WLED_MASTER,
@@ -630,6 +663,7 @@ LABEL_CLASSES: tuple[LabelClass, ...] = (
         GROUP_WLED,
         labels=(WLED_MASTER,),
         applies_to=APPLIES_WLED,
+        icon="mdi:star-four-points",
     ),
     LabelClass(
         WLED_EXACT_PRESET,
@@ -640,14 +674,35 @@ LABEL_CLASSES: tuple[LabelClass, ...] = (
         GROUP_WLED,
         labels=(WLED_EXACT_PRESET,),
         applies_to=APPLIES_WLED,
+        icon="mdi:bookmark-check",
     ),
 )
 LABEL_CLASS_BY_KEY = {c.key: c for c in LABEL_CLASSES}
+
+# How the panel names each pair of `BOUND_PAIRS`, in the same order.
+
+PAIR_TEXT: tuple[dict[str, str], ...] = (
+    {
+        "title": "Overall brightness",
+        "icon": "mdi:brightness-6",
+        "explanation": "The light stays between these levels in scenes and under Adaptive. Glow and Sleep ignore the floor.",
+    },
+    {
+        "title": "Task brightness",
+        "icon": "mdi:desk-lamp",
+        "explanation": "For a white-only overhead light while a colour scene plays. The floor keeps it on, except in Glow.",
+    },
+)
 
 
 def label_classes() -> list[dict[str, Any]]:
     """Every label class as the panel reads it."""
     return [c.to_dict() for c in LABEL_CLASSES]
+
+
+def bound_pairs() -> list[dict[str, str]]:
+    """The levels the panel draws as one slider with a floor and a ceiling thumb."""
+    return [{**row, "floor": low, "ceiling": high} for row, (low, high) in zip(PAIR_TEXT, BOUND_PAIRS, strict=True)]
 
 
 def label_groups() -> list[dict[str, str]]:

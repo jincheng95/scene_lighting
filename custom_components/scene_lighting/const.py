@@ -48,7 +48,6 @@ SERVICE_RESOLVE_WLED_PRESET: Final = "resolve_wled_preset"
 
 PAINTER_SERVICES: Final = {
     "paint_adaptive_lighting": "paint_adaptive",
-    "paint_area_matter_adaptive": "paint_area_matter_adaptive",
     "apply_scene_preset_body": "apply_scene_preset_body",
     "apply_magic_area_lighting": "apply_area_lighting",
     "apply_wled_area": "apply_wled_area",

@@ -21,7 +21,7 @@ from ..const import DOMAIN, PORTED_SERVICES
 from ..decisions import decision_log, in_flight, last_paint, recording
 from ..steps import Run
 from ..tasks import tracked_run
-from .adaptive import paint_adaptive, paint_area_matter_adaptive
+from .adaptive import paint_adaptive
 from .area import apply_area_lighting
 from .pipeline import start_dynamic_scene, verify_area_lights_off
 from .scene import apply_scene_preset_body
@@ -51,7 +51,6 @@ async def _exact_release(run: Run, data: Mapping[str, Any]) -> None:
 
 PAINTERS: dict[str, Painter] = {
     "paint_adaptive_lighting": paint_adaptive,
-    "paint_area_matter_adaptive": paint_area_matter_adaptive,
     "apply_scene_preset_body": apply_scene_preset_body,
     "apply_magic_area_lighting": apply_area_lighting,
     "apply_wled_area": _apply_wled_area,

@@ -353,7 +353,6 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                     _f("helpers.ha_preset_requests", "entity", "Preset request ledger", "Records the device presets Home Assistant asked for, newest five kept."),
                     _f("helpers.exact_preset_active", "entity", "Exact-preset lights", "Lists the lights now showing their own device preset."),
                     _f("scripts.paint_adaptive_lighting", "entity", "Adaptive paint step", "The service each paint step calls. The seed names the live scripts, so shims and script modes keep working."),
-                    _f("scripts.paint_area_matter_adaptive", "entity", "Matter paint step", "The service for the background Matter paint."),
                     _f("scripts.apply_scene_preset_body", "entity", "Scene paint step", "The service that paints a scene."),
                     _f("scripts.apply_wled_area", "entity", "WLED segment step", "The service that paints WLED segments by role."),
                     _f("scripts.wled_exact_preset_release", "entity", "Exact-preset release step", "The service that returns exact-preset lights to Solid."),

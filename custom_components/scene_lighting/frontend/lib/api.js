@@ -48,6 +48,34 @@ export class Api {
     return this.ws("labels/set", { entity_id: entityId, class: cls, value });
   }
 
+  // Null lets the light follow its device's area again.
+
+  setLightArea(entityId, areaId) {
+    return this.ws("lights/area", { entity_id: entityId, area_id: areaId });
+  }
+
+  // --- Light groups; each write answers with the full list ---
+
+  groups() {
+    return this.ws("groups/list");
+  }
+
+  setGroup(area, group, members) {
+    return this.ws("groups/set", { area_id: area, group, members });
+  }
+
+  createGroup(area, name, members) {
+    return this.ws("groups/create", { area_id: area, name, members });
+  }
+
+  updateGroup(id, changes) {
+    return this.ws("groups/update", { group_id: id, ...changes });
+  }
+
+  deleteGroup(id) {
+    return this.ws("groups/delete", { group_id: id });
+  }
+
   preview(payload) {
     return this.ws("preview", payload);
   }

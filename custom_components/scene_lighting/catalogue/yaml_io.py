@@ -19,7 +19,7 @@ from .schema import Catalogue, CatalogueError, Defaults, parse_section
 # The header names the storage layout. A generated file without one predates layout 1.2.
 
 HEADER = "# Scene Lighting catalogue, section {section}, layout {major}.{minor}. Generated; edit in the panel or re-import.\n"
-_LAYOUT = re.compile(r"^# Scene Lighting catalogue, section \w+, layout \d+\.\d+\.", re.MULTILINE)
+_LAYOUT = re.compile(r"^# Scene Lighting catalogue, section \w+, layout \d+\.(\d+)\.", re.MULTILINE)
 
 
 class _Dumper(yaml.SafeDumper):
@@ -47,9 +47,14 @@ def export_files(catalogue: Catalogue) -> dict[str, str]:
     return {f"{section}.yaml": dump_section(section, catalogue.section_dict(section)) for section in SECTIONS}
 
 
-def is_old(files: Mapping[str, str]) -> bool:
-    """Whether a generated export among the files predates the layout header. Hand-written files count as current."""
-    return any("# Scene Lighting catalogue, section" in text and not _LAYOUT.search(text) for text in files.values())
+def layout_minor(files: Mapping[str, str]) -> int:
+    """The oldest layout among generated exports. Hand-written files count as current."""
+    found = [STORAGE_MINOR_VERSION]
+    for text in files.values():
+        if "# Scene Lighting catalogue, section" in text:
+            layout = _LAYOUT.search(text)
+            found.append(int(layout[1]) if layout else 1)
+    return min(found)
 
 
 def parse_files(files: Mapping[str, str]) -> dict[str, Any]:

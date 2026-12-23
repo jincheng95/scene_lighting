@@ -9,7 +9,7 @@ TITLE: Final = "Scene Lighting"
 
 STORAGE_KEY: Final = f"{DOMAIN}.catalogue"
 STORAGE_VERSION: Final = 1
-STORAGE_MINOR_VERSION: Final = 2
+STORAGE_MINOR_VERSION: Final = 3
 
 # Catalogue sections, in export order.
 
@@ -20,15 +20,6 @@ SECTION_DEFAULTS: Final = "defaults"
 SECTION_AREAS: Final = "areas"
 SECTION_PLAYLISTS: Final = "playlists"
 SECTIONS: Final = (SECTION_MOODS, SECTION_SCENES, SECTION_WLED_ROLES, SECTION_DEFAULTS, SECTION_AREAS, SECTION_PLAYLISTS)
-
-# Where per-area state lives. `helpers` reads and writes the house's helper
-# entities, `mirror` keeps the integration's entities and the helpers in step,
-# `entities` uses the integration's entities alone.
-
-BACKEND_HELPERS: Final = "helpers"
-BACKEND_MIRROR: Final = "mirror"
-BACKEND_ENTITIES: Final = "entities"
-BACKENDS: Final = (BACKEND_HELPERS, BACKEND_MIRROR, BACKEND_ENTITIES)
 
 STATE_STORAGE_KEY: Final = f"{DOMAIN}.area_state"
 STATE_STORAGE_VERSION: Final = 1
@@ -72,19 +63,6 @@ AREA_STATE_SERVICES: Final = {
         "scene_browser_select_occupied",
     )
 }
-
-# Services the controllers call against the integration's area state. No
-# script stands behind them.
-
-STATE_SERVICES: Final = (
-    "set_area_state",
-    "set_keep_override",
-    "set_area_lights",
-    "get_area_inputs",
-    "restore_pre_sleep",
-    "get_wled_bookkeeping",
-    "set_wled_bookkeeping",
-)
 
 # Every ported script and its service, for the shims and the engine switch.
 

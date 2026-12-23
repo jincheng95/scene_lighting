@@ -40,6 +40,7 @@ from ..resolvers import resolve_scene_preset, resolve_wled_preset
 from ..steps import Run
 from .. import wled
 from ..state import layer as area_state
+from ..state.slots import EXACT_ACTIVE, PRESET_REQUESTS
 
 
 def boosted_brightness(preset_bri: Any, rgb_count: int, ct_count: int, warm_on: int) -> int:
@@ -103,7 +104,7 @@ async def apply_scene_preset_body(run: Run, data: Mapping[str, Any]) -> None:
 
     # 2. External change and the early wake.
 
-    external = wled.external_change(hass, run.helper("external_preset_change"), area, mood, preset, now_timestamp())
+    external = wled.external_change(hass, area, mood, preset, now_timestamp())
     wake = [s.entity_id for s in expand(hass, masters) if s.state != "on"]
     pre_pinned = wled.masters_pre_pinned(hass, masters)
     note_read(sp_target=sp_target, sp_brightness=sp_brightness, external_change=external, wake=wake, pre_pinned=pre_pinned)
@@ -127,12 +128,11 @@ async def apply_scene_preset_body(run: Run, data: Mapping[str, Any]) -> None:
     hits = wled.exact_hits(hass, exact_lights, mood, preset)
     hit_ids = [h["e"] for h in hits]
     misses = [e for e in exact_lights if e not in hit_ids]
-    active_helper = run.helper("exact_preset_active")
     for hit in hits:
         if states(hass, hit["select"]) != hit["name"] or not is_state(hass, hit["e"], "on"):
             await run.call("select", "select_option", {"option": native(hit["name"])}, entities=hit["select"], coe=True)
-        value = wled.with_exact_active(wled.exact_active(hass, active_helper), hit["e"])
-        await area_state.write(run, active_helper, native(value), coe=True)
+        value = wled.with_exact_active(wled.exact_active(hass), hit["e"])
+        area_state.set_slot(hass, EXACT_ACTIVE, value)
     if misses:
         await run.step("wled_exact_preset_release", {"lights": misses}, coe=True)
 
@@ -144,9 +144,8 @@ async def apply_scene_preset_body(run: Run, data: Mapping[str, Any]) -> None:
         if preset_info["mode"] != "none":
             if not external and states(hass, preset_info["select"]) != preset_info["name"]:
                 note_branch(f"load {preset_info['mode']}")
-                ledger = run.helper("ha_preset_requests")
-                value = wled.ledger_with_request(area_state.read(hass, ledger), preset_info["name"], now_timestamp())
-                await area_state.write(run, ledger, native(value), coe=True)
+                value = wled.ledger_with_request(area_state.get(hass, PRESET_REQUESTS), preset_info["name"], now_timestamp())
+                area_state.set_slot(hass, PRESET_REQUESTS, value)
                 await run.call("select", "select_option", {"option": native(preset_info["name"])}, entities=preset_info["select"])
                 loaded = True
 
@@ -195,7 +194,7 @@ async def apply_scene_preset_body(run: Run, data: Mapping[str, Any]) -> None:
             }
             await run.call("scene_presets", "apply_preset", apply)
             if dynamic_on:
-                await run.step_async(
+                run.step_async(
                     "start_dynamic_scene_async",
                     {
                         "preset_id": native(scene["preset_id"]),

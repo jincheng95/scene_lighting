@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 
 from ..catalogue import CatalogueStore
-from ..const import BACKEND_ENTITIES, DOMAIN
+from ..const import DOMAIN
 from ..tasks import DATA_RELOADING
 from .jobs import Jobs
 from .layer import DATA_LAYER, SIGNAL_SLOT, StateLayer, layer_of
@@ -21,11 +21,10 @@ from .slots import Slot
 
 
 def shape(store: CatalogueStore) -> tuple[Any, ...]:
-    """What the published entities depend on: the backend, the area keys with their zones, and the seasonal moods. A change reloads the entry."""
+    """What the published entities depend on: the area keys with their zones, and the seasonal moods. A change reloads the entry."""
     catalogue = store.catalogue
-    backend = catalogue.defaults.state_or_default.backend if catalogue.areas else None
     seasonal = tuple(mood for mood, record in catalogue.moods.items() if record.seasonal)
-    return (backend, tuple((key, tuple(area.ha_areas)) for key, area in catalogue.areas.items()), seasonal)
+    return (tuple((key, tuple(area.ha_areas)) for key, area in catalogue.areas.items()), seasonal)
 
 
 def device_identifier(entry: ConfigEntry, key: str) -> tuple[str, str]:
@@ -43,9 +42,9 @@ def rename_devices(hass: HomeAssistant, entry: ConfigEntry, store: CatalogueStor
 
 
 async def async_setup_state(hass: HomeAssistant, entry: ConfigEntry, store: CatalogueStore) -> StateLayer:
-    """Load the layer, start the jobs the backend owns and follow catalogue edits.
+    """Load the layer, start its jobs and follow catalogue edits.
 
-    An edit that changes the backend, the area keys, their zones or the seasonal moods reloads
+    An edit that changes the area keys, their zones or the seasonal moods reloads
     the entry, so entities appear and disappear without a restart. The reload
     lets running paints finish first. Any other edit, an area's name
     included, rebuilds the layer's refs and renames devices in place.
@@ -54,8 +53,7 @@ async def async_setup_state(hass: HomeAssistant, entry: ConfigEntry, store: Cata
     await layer.async_load()
     hass.data[DATA_LAYER] = layer
     jobs = Jobs(hass, layer)
-    if layer.backend == BACKEND_ENTITIES:
-        jobs.start()
+    jobs.start()
     before = shape(store)
 
     @callback
@@ -66,8 +64,7 @@ async def async_setup_state(hass: HomeAssistant, entry: ConfigEntry, store: Cata
             return
         jobs.stop()
         layer.reconfigure()
-        if layer.backend == BACKEND_ENTITIES:
-            jobs.start()
+        jobs.start()
         rename_devices(hass, entry, store)
 
     remove = store.async_add_listener(changed)
@@ -75,7 +72,6 @@ async def async_setup_state(hass: HomeAssistant, entry: ConfigEntry, store: Cata
     async def unload() -> None:
         remove()
         jobs.stop()
-        layer.stop()
         await layer.async_save()
         if hass.data.get(DATA_LAYER) is layer:
             hass.data.pop(DATA_LAYER)

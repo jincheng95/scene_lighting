@@ -16,10 +16,11 @@ from typing import Any
 from ..art import RETIRED_TYPES, TYPES
 from ..colour import DEFAULT_GAMMA, DEFAULT_GREEN_GAIN
 from ..const import (
-    BACKEND_ENTITIES,
-    BACKENDS,
     COMPUTED_MOODS,
+    DOMAIN,
+    MOOD_ADAPTIVE,
     ROLES,
+    SCENE_DEFAULT,
     SECTION_AREAS,
     SECTION_DEFAULTS,
     SECTION_MOODS,
@@ -171,6 +172,7 @@ SCENE_SOURCES: tuple[tuple[str, str], ...] = (
 
 
 DEFAULT_FOCAL = (0.5, 0.5)
+MAX_ZOOM = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,13 +180,17 @@ class ImageSetting:
     """How one scene's photo is cropped. No painter reads it.
 
     `focal` is the point of the photo that crops keep in view, each axis 0 to
-    1. It is stored only off its default. A store from before 0.10.0 can
-    still hold `mode` and `style`; they are read and dropped.
+    1. `thumb` frames the thumbnail closer: the middle of its crop, each axis
+    0 to 1, and a zoom from 1 to `MAX_ZOOM` over the widest crop. Without it
+    the thumbnail is the widest crop at `focal`. Both are stored only when
+    set. A store from before 0.10.0 can still hold `mode` and `style`; they
+    are read and dropped.
     """
 
     focal: tuple[float, float] = DEFAULT_FOCAL
+    thumb: tuple[float, float, float] | None = None
 
-    FIELDS = ("focal",)
+    FIELDS = ("focal", "thumb")
     RETIRED = ("mode", "style")
 
     @classmethod
@@ -195,14 +201,20 @@ class ImageSetting:
         if not isinstance(focal, (list, tuple)) or len(focal) != 2:
             raise CatalogueError(f"{path}.focal", "expected [x, y]")
         x, y = (_number(v, f"{path}.focal[{i}]", 0, 1) for i, v in enumerate(focal))
-        return cls(focal=(x, y))
+        thumb = raw.get("thumb")
+        if thumb is not None:
+            if not isinstance(thumb, (list, tuple)) or len(thumb) != 3:
+                raise CatalogueError(f"{path}.thumb", "expected [x, y, zoom]")
+            thumb = (*(_number(v, f"{path}.thumb[{i}]", 0, 1) for i, v in enumerate(thumb[:2])), _number(thumb[2], f"{path}.thumb[2]", 1, MAX_ZOOM))
+        return cls(focal=(x, y), thumb=thumb)
 
     @property
     def is_default(self) -> bool:
         return self == ImageSetting()
 
     def to_dict(self) -> dict[str, Any]:
-        return {} if self.is_default else {"focal": list(self.focal)}
+        out: dict[str, Any] = {} if self.focal == DEFAULT_FOCAL else {"focal": list(self.focal)}
+        return out if self.thumb is None else {**out, "thumb": list(self.thumb)}
 
 
 @dataclass(slots=True)
@@ -212,7 +224,9 @@ class Scene:
     `source` is `scene_presets` for a scene from the Scene Presets (Hue)
     library and `custom` for a scene defined in this house. Only `custom`
     is stored; the default stays absent. `image` is stored only when it
-    differs from the default.
+    differs from the default. `level` is how bright the scene looks, 0 to
+    100; a playlist that follows the sun picks by it, and estimates it for a
+    scene that has none.
     """
 
     sp_preset_id: str = ""
@@ -224,8 +238,9 @@ class Scene:
     effects: dict[str, str] = field(default_factory=dict)
     source: str = SOURCE_SCENE_PRESETS
     image: ImageSetting = field(default_factory=ImageSetting)
+    level: int | None = None
 
-    FIELDS = ("sp_preset_id", "bri", "warm", "lights", "rgb", "dominant", "effects", "source", "image")
+    FIELDS = ("sp_preset_id", "bri", "warm", "lights", "rgb", "dominant", "effects", "source", "image", "level")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> Scene:
@@ -266,6 +281,7 @@ class Scene:
             effects=effects,
             source=source,
             image=ImageSetting.from_dict(raw.get("image", {}), f"{path}.image"),
+            level=None if raw.get("level") is None else _int(raw["level"], f"{path}.level", 0, 100),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -284,6 +300,8 @@ class Scene:
             out["source"] = self.source
         if not self.image.is_default:
             out["image"] = self.image.to_dict()
+        if self.level is not None:
+            out["level"] = self.level
         return out
 
 
@@ -378,70 +396,38 @@ def role_key(key: Any, path: str) -> str:
 
 @dataclass(slots=True)
 class AdaptiveSettings:
-    """Where PAL reads its sun position and brightness/Kelvin bounds.
+    """The sun position sensor, and the house limits Adaptive paints within.
 
-    `area_helpers` values carry a `{slug}` placeholder. `helper_slug_aliases`
-    maps an area id onto the slug its helpers use.
+    A lighting area's own limits, held as its number entities, win over these.
     """
 
     sun_position_entity: str
-    area_helpers: dict[str, str]
-    global_helpers: dict[str, str]
-    fallback: dict[str, int]
+    limits: dict[str, int]
     sun_position_default: float | int = 0
-    helper_slug_aliases: dict[str, str] = field(default_factory=dict)
 
     BOUNDS = ("min_brightness", "max_brightness", "min_kelvin", "max_kelvin")
-    FIELDS = ("sun_position_entity", "sun_position_default", "area_helpers", "global_helpers", "fallback", "helper_slug_aliases")
+    FIELDS = ("sun_position_entity", "sun_position_default", "limits")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> AdaptiveSettings:
         raw = _mapping(raw, path)
         _no_extra(raw, cls.FIELDS, path)
-        for required in ("sun_position_entity", "area_helpers", "global_helpers", "fallback"):
+        for required in ("sun_position_entity", "limits"):
             if required not in raw:
                 raise CatalogueError(path, f"missing {required}")
-
-        def bounds_map(name: str, check: Any) -> dict[str, Any]:
-            value = dict(_mapping(raw[name], f"{path}.{name}"))
-            _no_extra(value, cls.BOUNDS, f"{path}.{name}")
-            missing = [b for b in cls.BOUNDS if b not in value]
-            if missing:
-                raise CatalogueError(f"{path}.{name}", f"missing {', '.join(missing)}")
-            return {b: check(value[b], f"{path}.{name}.{b}") for b in cls.BOUNDS}
-
-        def area_helper(value: Any, p: str) -> str:
-            value = _str(value, p)
-            if "{slug}" not in value:
-                raise CatalogueError(p, "needs a {slug} placeholder")
-            return value
-
-        def entity(value: Any, p: str) -> str:
-            value = _str(value, p)
-            if not _ENTITY_ID.match(value):
-                raise CatalogueError(p, f"{value!r} is not an entity id")
-            return value
-
-        aliases = dict(_mapping(raw.get("helper_slug_aliases", {}), f"{path}.helper_slug_aliases"))
-        for area, slug in aliases.items():
-            _str(slug, f"{path}.helper_slug_aliases.{area}")
+        limits = _mapping(raw["limits"], f"{path}.limits")
+        _fields(limits, cls.BOUNDS, f"{path}.limits")
         return cls(
-            sun_position_entity=entity(raw["sun_position_entity"], f"{path}.sun_position_entity"),
+            sun_position_entity=_entity(raw["sun_position_entity"], f"{path}.sun_position_entity"),
             sun_position_default=_number(raw.get("sun_position_default", 0), f"{path}.sun_position_default", -1, 1),
-            area_helpers=bounds_map("area_helpers", area_helper),
-            global_helpers=bounds_map("global_helpers", entity),
-            fallback=bounds_map("fallback", lambda v, p: _int(v, p, 0, 10000)),
-            helper_slug_aliases=aliases,
+            limits={b: _int(limits[b], f"{path}.limits.{b}", 0, 10000) for b in cls.BOUNDS},
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "sun_position_entity": self.sun_position_entity,
             "sun_position_default": self.sun_position_default,
-            "area_helpers": dict(self.area_helpers),
-            "global_helpers": dict(self.global_helpers),
-            "fallback": dict(self.fallback),
-            "helper_slug_aliases": dict(self.helper_slug_aliases),
+            "limits": dict(self.limits),
         }
 
 
@@ -510,8 +496,6 @@ def _bound_row(value: Any, path: str) -> dict[str, int]:
 class AreaSettings:
     """House facts the painters need about areas.
 
-    - `tracker` is the per-area tracker helper, with a `{slug}` placeholder
-      that `tracker_slug_aliases` fills.
     - `groups` are the Magic Areas light groups, with a `{slug}` placeholder
       that `group_slug_aliases` fills. `group_prefix` marks any MA group id.
     - `extra_excludes` add an entity to an area's exclude list unless a sensor
@@ -522,13 +506,11 @@ class AreaSettings:
       nightlight case.
     - `preset_bounds` are the Adaptive bound overrides per scene, with
       per-area rows in `area_preset_bounds`. A scene with no row paints at
-      the helpers' bounds.
+      the area's or the house's limits.
     """
 
-    tracker: str
     groups: dict[str, str]
     group_prefix: str
-    tracker_slug_aliases: dict[str, str] = field(default_factory=dict)
     group_slug_aliases: dict[str, str] = field(default_factory=dict)
     extra_excludes: list[dict[str, str]] = field(default_factory=list)
     muted_suppress: list[dict[str, Any]] = field(default_factory=list)
@@ -538,8 +520,6 @@ class AreaSettings:
 
     GROUPS = ("all_lights", "overhead_lights", "accent_lights")
     FIELDS = (
-        "tracker",
-        "tracker_slug_aliases",
         "groups",
         "group_slug_aliases",
         "group_prefix",
@@ -554,7 +534,7 @@ class AreaSettings:
     def from_dict(cls, raw: Any, path: str) -> AreaSettings:
         raw = _mapping(raw, path)
         _no_extra(raw, cls.FIELDS, path)
-        for required in ("tracker", "groups", "group_prefix"):
+        for required in ("groups", "group_prefix"):
             if required not in raw:
                 raise CatalogueError(path, f"missing {required}")
         groups = dict(_mapping(raw["groups"], f"{path}.groups"))
@@ -595,10 +575,8 @@ class AreaSettings:
             p = f"{path}.area_preset_bounds.{area}"
             area_rows[area] = {scene: _bound_row(row, f"{p}.{scene}") for scene, row in _mapping(rows, p).items()}
         return cls(
-            tracker=_entity_template(raw["tracker"], f"{path}.tracker"),
             groups={g: _entity_template(groups[g], f"{path}.groups.{g}") for g in cls.GROUPS},
             group_prefix=_str(raw["group_prefix"], f"{path}.group_prefix"),
-            tracker_slug_aliases=_str_map(raw.get("tracker_slug_aliases", {}), f"{path}.tracker_slug_aliases"),
             group_slug_aliases=_str_map(raw.get("group_slug_aliases", {}), f"{path}.group_slug_aliases"),
             extra_excludes=_list_of(raw.get("extra_excludes", []), f"{path}.extra_excludes", exclude),
             muted_suppress=_list_of(raw.get("muted_suppress", []), f"{path}.muted_suppress", muted),
@@ -612,8 +590,6 @@ class AreaSettings:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "tracker": self.tracker,
-            "tracker_slug_aliases": dict(self.tracker_slug_aliases),
             "groups": dict(self.groups),
             "group_slug_aliases": dict(self.group_slug_aliases),
             "group_prefix": self.group_prefix,
@@ -627,62 +603,33 @@ class AreaSettings:
 
 @dataclass(slots=True)
 class PipelineSettings:
-    """Helper ids the painters read and write, and where each sub-step is sent.
+    """The house switches the painters follow, the verify logger and the decision log size.
 
-    `scripts` maps a pipeline step to the service that runs it, written as
-    `<domain>.<service>`. A `script.*` route keeps the live script name, so a
-    shim or the original script answers; any other route calls that service.
+    `helpers` names the dynamic scenes switch and the number that holds its
+    interval. Either may be absent, and then no scene paint starts a loop.
     """
 
-    helpers: dict[str, str]
-    scripts: dict[str, str]
-    verify_logger: str
+    helpers: dict[str, str] = field(default_factory=dict)
+    verify_logger: str = f"{DOMAIN}.verify"
     decision_log_size: int = 50
 
-    HELPERS = ("external_preset_change", "ha_preset_requests", "exact_preset_active", "dynamic_scenes", "dynamic_interval")
-    SCRIPTS = (
-        "paint_adaptive_lighting",
-        "apply_scene_preset_body",
-        "apply_wled_area",
-        "wled_exact_preset_release",
-        "start_dynamic_scene_async",
-    )
-    FIELDS = ("helpers", "scripts", "verify_logger", "decision_log_size")
-
-    # Routes a stored catalogue or an older export may still carry. They are dropped on load.
-
-    RETIRED_SCRIPTS = ("paint_area_matter_adaptive",)
+    HELPERS = ("dynamic_scenes", "dynamic_interval")
+    FIELDS = ("helpers", "verify_logger", "decision_log_size")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> PipelineSettings:
         raw = _mapping(raw, path)
         _no_extra(raw, cls.FIELDS, path)
-        for required in ("helpers", "scripts", "verify_logger"):
-            if required not in raw:
-                raise CatalogueError(path, f"missing {required}")
-
-        def table(name: str, keys: tuple[str, ...]) -> dict[str, str]:
-            value = {k: v for k, v in _mapping(raw[name], f"{path}.{name}").items() if name != "scripts" or k not in cls.RETIRED_SCRIPTS}
-            _no_extra(value, keys, f"{path}.{name}")
-            missing = [k for k in keys if k not in value]
-            if missing:
-                raise CatalogueError(f"{path}.{name}", f"missing {', '.join(missing)}")
-            return {k: _entity(value[k], f"{path}.{name}.{k}") for k in keys}
-
+        helpers = _mapping(raw.get("helpers", {}), f"{path}.helpers")
+        _no_extra(helpers, cls.HELPERS, f"{path}.helpers")
         return cls(
-            helpers=table("helpers", cls.HELPERS),
-            scripts=table("scripts", cls.SCRIPTS),
-            verify_logger=_str(raw["verify_logger"], f"{path}.verify_logger"),
+            helpers={k: _entity(helpers[k], f"{path}.helpers.{k}") for k in cls.HELPERS if helpers.get(k)},
+            verify_logger=_str(raw.get("verify_logger", f"{DOMAIN}.verify"), f"{path}.verify_logger"),
             decision_log_size=_int(raw.get("decision_log_size", 50), f"{path}.decision_log_size", 1, 1000),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "helpers": dict(self.helpers),
-            "scripts": dict(self.scripts),
-            "verify_logger": self.verify_logger,
-            "decision_log_size": self.decision_log_size,
-        }
+        return {"helpers": dict(self.helpers), "verify_logger": self.verify_logger, "decision_log_size": self.decision_log_size}
 
 
 def _bool(value: Any, path: str) -> bool:
@@ -700,8 +647,6 @@ class SleepSettings:
     - `enforce_baseline_on_turn_on`: a painted light that goes off to on while
       its area sits on Sleep, and that the integration did not paint, is
       turned on again at its Sleep baseline.
-    - `mood_helper` and `scene_helper` name an area's helpers, with a `{slug}`
-      placeholder that `helper_slug_aliases` fills from the area id.
     - `startup_grace` is how long, in seconds after Home Assistant starts,
       the baseline leaves turn-ons alone, so restored states are not re-issued.
     """
@@ -709,18 +654,8 @@ class SleepSettings:
     keep_dark_lights_dark_on_entry: bool = True
     enforce_baseline_on_turn_on: bool = True
     startup_grace: int = 30
-    mood_helper: str = ""
-    scene_helper: str = ""
-    helper_slug_aliases: dict[str, str] = field(default_factory=dict)
 
-    FIELDS = (
-        "keep_dark_lights_dark_on_entry",
-        "enforce_baseline_on_turn_on",
-        "startup_grace",
-        "mood_helper",
-        "scene_helper",
-        "helper_slug_aliases",
-    )
+    FIELDS = ("keep_dark_lights_dark_on_entry", "enforce_baseline_on_turn_on", "startup_grace")
 
     # Named the lights the baseline covered before 0.11.0; read and dropped.
 
@@ -730,15 +665,10 @@ class SleepSettings:
     def from_dict(cls, raw: Any, path: str) -> SleepSettings:
         raw = {k: v for k, v in _mapping(raw, path).items() if k not in cls.RETIRED}
         _no_extra(raw, cls.FIELDS, path)
-        helpers = {}
-        for name in ("mood_helper", "scene_helper"):
-            helpers[name] = _entity_template(raw[name], f"{path}.{name}") if raw.get(name) else ""
         return cls(
             keep_dark_lights_dark_on_entry=_bool(raw.get("keep_dark_lights_dark_on_entry", True), f"{path}.keep_dark_lights_dark_on_entry"),
             enforce_baseline_on_turn_on=_bool(raw.get("enforce_baseline_on_turn_on", True), f"{path}.enforce_baseline_on_turn_on"),
             startup_grace=_int(raw.get("startup_grace", 30), f"{path}.startup_grace", 0, 600),
-            helper_slug_aliases=_str_map(raw.get("helper_slug_aliases", {}), f"{path}.helper_slug_aliases"),
-            **helpers,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -746,15 +676,7 @@ class SleepSettings:
             "keep_dark_lights_dark_on_entry": self.keep_dark_lights_dark_on_entry,
             "enforce_baseline_on_turn_on": self.enforce_baseline_on_turn_on,
             "startup_grace": self.startup_grace,
-            "mood_helper": self.mood_helper,
-            "scene_helper": self.scene_helper,
-            "helper_slug_aliases": dict(self.helper_slug_aliases),
         }
-
-    def helper(self, name: str, area: str) -> str:
-        """An area's mood or scene helper, or '' when none is configured."""
-        template = getattr(self, f"{name}_helper")
-        return template.format(slug=self.helper_slug_aliases.get(area, area)) if template else ""
 
 
 def _placeholder(value: Any, path: str, name: str) -> str:
@@ -771,137 +693,69 @@ def _fields(raw: Mapping[str, Any], names: tuple[str, ...], path: str) -> None:
         raise CatalogueError(path, f"missing {', '.join(missing)}")
 
 
+def _blank_browser() -> dict[str, Any]:
+    return {"areas": [], "popup": "", "target": "", "default_view": "", "randomize_targets": {}, "occupied": []}
+
+
 @dataclass(slots=True)
 class AreaStateSettings:
-    """House facts for the mood and scene helpers, the randomizer and the scene browser.
+    """The override toggle's tracker rules and the scene browser's switches.
 
-    - `areas` maps an area name to its mood and scene selects and the keep_off
-      and keep_on booleans a user pick clears.
-    - `blank_option` is the scene option the options manager writes while it
-      repopulates; each handshake wait gives up after `handshake_timeout`.
-    - `keep_on_pattern` and `tracker` derive an area's tracker from its
-      keep_on boolean through the `{slug}` placeholder.
-    - `routes` name the services the area state steps call each other through.
-    - `randomizer` holds the mood order, neutral moods, perceived-brightness
-      map and the time-fit settings. Its `seasonal` map only names the helper
-      behind each season under `helpers` and `mirror`; the mood record says
-      which moods are seasonal. Its `sun_sensor` serves a catalogue with no
-      `adaptive` record.
+    - A tracker younger than `tracker_fresh_seconds` is trusted over the
+      light's own state. `default_suffix` stands in for a tracker that names
+      no mood and scene.
     - `browser` holds the scene browser area toggles, the per-surface helper
       templates, the randomize targets and the presence behind each toggle.
+      Every part may be absent.
     """
 
-    areas: dict[str, dict[str, Any]]
-    blank_option: str
-    handshake_timeout: int
-    keep_on_pattern: str
-    tracker: str
-    tracker_fresh_seconds: int
-    default_suffix: str
-    routes: dict[str, str]
-    randomizer: dict[str, Any]
-    browser: dict[str, Any]
+    tracker_fresh_seconds: int = 35
+    default_suffix: str = f"{MOOD_ADAPTIVE}:{SCENE_DEFAULT}"
+    browser: dict[str, Any] = field(default_factory=_blank_browser)
 
-    FIELDS = (
-        "areas",
-        "blank_option",
-        "handshake_timeout",
-        "keep_on_pattern",
-        "tracker",
-        "tracker_fresh_seconds",
-        "default_suffix",
-        "routes",
-        "randomizer",
-        "browser",
-    )
-    ROUTES = ("set_area_mood_scene", "randomize_area_scene", "scene_browser_apply")
-    RANDOMIZER = ("base_moods", "seasonal", "neutral_moods", "pn", "fit", "sun_sensor", "tolerance", "min_pool")
+    FIELDS = ("tracker_fresh_seconds", "default_suffix", "browser")
     BROWSER = ("areas", "popup", "target", "default_view", "randomize_targets", "occupied")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> AreaStateSettings:
         raw = _mapping(raw, path)
-        _fields(raw, cls.FIELDS, path)
+        _no_extra(raw, cls.FIELDS, path)
+        at = f"{path}.browser"
+        browser = {**_blank_browser(), **_mapping(raw.get("browser", {}), at)}
+        _no_extra(browser, cls.BROWSER, at)
 
-        def area(value: Any, at: str) -> dict[str, Any]:
-            value = _mapping(value, at)
-            _fields(value, ("mood", "scene", "keep_off", "keep_on"), at)
-            return {
-                "mood": _entity(value["mood"], f"{at}.mood"),
-                "scene": _entity(value["scene"], f"{at}.scene"),
-                "keep_off": _list_of(value["keep_off"], f"{at}.keep_off", _entity),
-                "keep_on": _list_of(value["keep_on"], f"{at}.keep_on", _entity),
-            }
+        def toggle(value: Any, p: str) -> dict[str, str]:
+            value = _mapping(value, p)
+            _fields(value, ("toggle", "area_name"), p)
+            return {"toggle": _entity(value["toggle"], f"{p}.toggle"), "area_name": _str(value["area_name"], f"{p}.area_name")}
 
-        routes = dict(_mapping(raw["routes"], f"{path}.routes"))
-        _fields(routes, cls.ROUTES, f"{path}.routes")
-        rand = dict(_mapping(raw["randomizer"], f"{path}.randomizer"))
-        _fields(rand, cls.RANDOMIZER, f"{path}.randomizer")
-        fit = dict(_mapping(rand["fit"], f"{path}.randomizer.fit"))
-        _fields(fit, ("lo", "hi"), f"{path}.randomizer.fit")
-        browser = dict(_mapping(raw["browser"], f"{path}.browser"))
-        _fields(browser, cls.BROWSER, f"{path}.browser")
+        def occupied(value: Any, p: str) -> dict[str, Any]:
+            value = _mapping(value, p)
+            _fields(value, ("toggle", "presence"), p)
+            return {"toggle": _entity(value["toggle"], f"{p}.toggle"), "presence": _list_of(value["presence"], f"{p}.presence", _entity)}
 
-        def toggle(value: Any, at: str) -> dict[str, str]:
-            value = _mapping(value, at)
-            _fields(value, ("toggle", "area_name"), at)
-            return {"toggle": _entity(value["toggle"], f"{at}.toggle"), "area_name": _str(value["area_name"], f"{at}.area_name")}
-
-        def occupied(value: Any, at: str) -> dict[str, Any]:
-            value = _mapping(value, at)
-            _fields(value, ("toggle", "presence"), at)
-            return {"toggle": _entity(value["toggle"], f"{at}.toggle"), "presence": _list_of(value["presence"], f"{at}.presence", _entity)}
+        def surface(name: str) -> str:
+            return _placeholder(browser[name], f"{at}.{name}", "view") if browser[name] else ""
 
         return cls(
-            areas={_key(k, f"{path}.areas"): area(v, f"{path}.areas.{k}") for k, v in _mapping(raw["areas"], f"{path}.areas").items()},
-            blank_option=_str(raw["blank_option"], f"{path}.blank_option"),
-            handshake_timeout=_int(raw["handshake_timeout"], f"{path}.handshake_timeout", 0, 3600),
-            keep_on_pattern=_placeholder(raw["keep_on_pattern"], f"{path}.keep_on_pattern", "slug"),
-            tracker=_placeholder(raw["tracker"], f"{path}.tracker", "slug"),
-            tracker_fresh_seconds=_int(raw["tracker_fresh_seconds"], f"{path}.tracker_fresh_seconds", 0, 3600),
-            default_suffix=_str(raw["default_suffix"], f"{path}.default_suffix"),
-            routes={k: _entity(routes[k], f"{path}.routes.{k}") for k in cls.ROUTES},
-            randomizer={
-                "base_moods": _list_of(rand["base_moods"], f"{path}.randomizer.base_moods", _str),
-                "seasonal": {k: _entity(v, f"{path}.randomizer.seasonal.{k}") for k, v in _mapping(rand["seasonal"], f"{path}.randomizer.seasonal").items()},
-                "neutral_moods": _list_of(rand["neutral_moods"], f"{path}.randomizer.neutral_moods", _str),
-                "pn": {k: _int(v, f"{path}.randomizer.pn.{k}", 0, 100) for k, v in _mapping(rand["pn"], f"{path}.randomizer.pn").items()},
-                "fit": {k: _int(fit[k], f"{path}.randomizer.fit.{k}", 0, 100) for k in ("lo", "hi")},
-                "sun_sensor": _entity(rand["sun_sensor"], f"{path}.randomizer.sun_sensor"),
-                "tolerance": _int(rand["tolerance"], f"{path}.randomizer.tolerance", 1, 100),
-                "min_pool": _int(rand["min_pool"], f"{path}.randomizer.min_pool", 1, 1000),
-            },
+            tracker_fresh_seconds=_int(raw.get("tracker_fresh_seconds", 35), f"{path}.tracker_fresh_seconds", 0, 3600),
+            default_suffix=_str(raw.get("default_suffix", f"{MOOD_ADAPTIVE}:{SCENE_DEFAULT}"), f"{path}.default_suffix"),
             browser={
-                "areas": _list_of(browser["areas"], f"{path}.browser.areas", toggle),
-                "popup": _placeholder(browser["popup"], f"{path}.browser.popup", "view"),
-                "target": _placeholder(browser["target"], f"{path}.browser.target", "view"),
-                "default_view": _str(browser["default_view"], f"{path}.browser.default_view"),
+                "areas": _list_of(browser["areas"], f"{at}.areas", toggle),
+                "popup": surface("popup"),
+                "target": surface("target"),
+                "default_view": _str(browser["default_view"], f"{at}.default_view", empty=True),
                 "randomize_targets": {
-                    k: _entity(v, f"{path}.browser.randomize_targets.{k}")
-                    for k, v in _mapping(browser["randomize_targets"], f"{path}.browser.randomize_targets").items()
+                    k: _entity(v, f"{at}.randomize_targets.{k}") for k, v in _mapping(browser["randomize_targets"], f"{at}.randomize_targets").items()
                 },
-                "occupied": _list_of(browser["occupied"], f"{path}.browser.occupied", occupied),
+                "occupied": _list_of(browser["occupied"], f"{at}.occupied", occupied),
             },
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "areas": {k: {**v, "keep_off": list(v["keep_off"]), "keep_on": list(v["keep_on"])} for k, v in self.areas.items()},
-            "blank_option": self.blank_option,
-            "handshake_timeout": self.handshake_timeout,
-            "keep_on_pattern": self.keep_on_pattern,
-            "tracker": self.tracker,
             "tracker_fresh_seconds": self.tracker_fresh_seconds,
             "default_suffix": self.default_suffix,
-            "routes": dict(self.routes),
-            "randomizer": {
-                **self.randomizer,
-                "base_moods": list(self.randomizer["base_moods"]),
-                "seasonal": dict(self.randomizer["seasonal"]),
-                "neutral_moods": list(self.randomizer["neutral_moods"]),
-                "pn": dict(self.randomizer["pn"]),
-                "fit": dict(self.randomizer["fit"]),
-            },
             "browser": {
                 **self.browser,
                 "areas": [dict(r) for r in self.browser["areas"]],
@@ -913,11 +767,8 @@ class AreaStateSettings:
 
 @dataclass(slots=True)
 class StateSettings:
-    """Where per-area state lives and how long overrides last.
+    """How long overrides last, and what a plain turn-on shows.
 
-    - `backend`: `helpers` reads and writes the house helpers, `mirror` keeps
-      the integration's entities and the helpers in step, `entities` uses the
-      integration's entities alone and runs the jobs in `state.jobs`.
     - A keep override ends `keep_expiry_minutes` after it was set, and after
       its zone has been vacant for the vacancy minutes.
     - A mood picked without a scene waits `scene_pick_timeout` seconds for a
@@ -926,24 +777,19 @@ class StateSettings:
       comes up as its area's scene expects.
     """
 
-    backend: str = BACKEND_ENTITIES
     keep_expiry_minutes: int = 180
     keep_off_vacancy_minutes: int = 3
     keep_on_vacancy_minutes: int = 15
     scene_pick_timeout: int = 120
     adopt_bare_turn_on: bool = False
 
-    FIELDS = ("backend", "keep_expiry_minutes", "keep_off_vacancy_minutes", "keep_on_vacancy_minutes", "scene_pick_timeout", "adopt_bare_turn_on")
+    FIELDS = ("keep_expiry_minutes", "keep_off_vacancy_minutes", "keep_on_vacancy_minutes", "scene_pick_timeout", "adopt_bare_turn_on")
 
     @classmethod
     def from_dict(cls, raw: Any, path: str) -> StateSettings:
         raw = _mapping(raw, path)
         _no_extra(raw, cls.FIELDS, path)
-        backend = raw.get("backend", BACKEND_ENTITIES)
-        if backend not in BACKENDS:
-            raise CatalogueError(f"{path}.backend", f"expected one of {', '.join(BACKENDS)}, got {backend!r}")
         return cls(
-            backend=backend,
             keep_expiry_minutes=_int(raw.get("keep_expiry_minutes", 180), f"{path}.keep_expiry_minutes", 1, 10080),
             keep_off_vacancy_minutes=_int(raw.get("keep_off_vacancy_minutes", 3), f"{path}.keep_off_vacancy_minutes", 1, 1440),
             keep_on_vacancy_minutes=_int(raw.get("keep_on_vacancy_minutes", 15), f"{path}.keep_on_vacancy_minutes", 1, 1440),
@@ -953,7 +799,6 @@ class StateSettings:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "backend": self.backend,
             "keep_expiry_minutes": self.keep_expiry_minutes,
             "keep_off_vacancy_minutes": self.keep_off_vacancy_minutes,
             "keep_on_vacancy_minutes": self.keep_on_vacancy_minutes,
@@ -991,10 +836,16 @@ class Defaults:
 
     @property
     def sun_entity(self) -> str:
-        """The one sun position sensor the painters and the randomizer read, or ''."""
-        if self.adaptive is not None:
-            return self.adaptive.sun_position_entity
-        return self.area_state.randomizer["sun_sensor"] if self.area_state is not None else ""
+        """The one sun position sensor the painters and the playlists read, or ''."""
+        return self.adaptive.sun_position_entity if self.adaptive is not None else ""
+
+    @property
+    def pipeline_or_default(self) -> PipelineSettings:
+        return self.pipeline if self.pipeline is not None else PipelineSettings()
+
+    @property
+    def area_state_or_default(self) -> AreaStateSettings:
+        return self.area_state if self.area_state is not None else AreaStateSettings()
 
     @property
     def state_or_default(self) -> StateSettings:
@@ -1055,9 +906,9 @@ class LightingArea:
     sources. `lux_threshold` is the starting value of the area's threshold.
     `sleep` offers the Sleep scene under the Adaptive mood.
 
-    `legacy` names the house helpers that held this state before. The
-    `helpers` backend ignores it and keeps its templates; `mirror` keeps
-    these helpers in step; the migration tools read them.
+    `legacy` names the house helpers that held this state before. A caller
+    that still sends one of those ids reaches the area's own state, and an
+    area that has held no value yet starts from its helper's.
     """
 
     name: str
@@ -1342,7 +1193,7 @@ class Catalogue:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Every section. Playlists stay out while there are none, so 0.9.0 can still read the store."""
+        """Every section. Playlists stay out while there are none."""
         return {section: self.section_dict(section) for section in SECTIONS if section != SECTION_PLAYLISTS or self.playlists}
 
     def section_dict(self, section: str) -> dict[str, Any]:

@@ -1,8 +1,4 @@
-// Pure logic for the Settings forms: which record an entry edits, and which fields show.
-
-export const DEFAULT_BACKEND = "entities";
-
-export const backendOf = (defaults) => defaults?.state?.backend || DEFAULT_BACKEND;
+// Pure logic for the Settings forms: which record an entry edits, and which of its keys the form covers.
 
 // The entries of `defaults_help` a view shows: the `only` keys in their order, or all but `except`.
 
@@ -12,16 +8,6 @@ export function helpEntries(help, { only = [], except = [] } = {}) {
 }
 
 export const recordOf = (help, key) => help[key]?.record || key;
-
-// Sections and fields that do something under this backend. An emptied section goes.
-
-export function visibleSections(spec, backend) {
-  const shows = (x) => !x.backends || x.backends.includes(backend);
-  return spec.sections
-    .filter(shows)
-    .map((s) => ({ ...s, fields: s.fields.filter(shows) }))
-    .filter((s) => s.fields.length);
-}
 
 // Top-level keys of a record that no help field reaches, in any entry for that record.
 

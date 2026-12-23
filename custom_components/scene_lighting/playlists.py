@@ -3,8 +3,8 @@
 `draw` is pure. The randomizer service and the panel's simulator both use it,
 so a chance the panel shows is the chance a button press has.
 
-`builtin_playlists` writes the randomizer's own `time_fit` and `colorful`
-modes as playlists, so the panel can show and copy them.
+A playlist can claim the `time_fit` or `colorful` mode a button asks for.
+`builtin_playlists` holds what plays while none does.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ TOO_BRIGHT = "too_bright"
 NO_LEVEL = "no_level"
 
 BUILTIN_TITLES = {"time_fit": "Time of day", "colorful": "Colourful"}
+TIME_FIT_BRIGHTNESS = {"night": 15, "day": 88, "tolerance": 15, "min_pool": 8}
 
 
 def in_window(window: Mapping[str, str] | None, today: date) -> bool:
@@ -128,13 +129,12 @@ def _raw_level(bri: int, rgb: list[list[int]]) -> float:
 
 
 def scene_levels(catalogue: Catalogue) -> dict[str, float]:
-    """Perceived brightness per scene: the randomizer's table, and an estimate for a scene it lacks.
+    """Perceived brightness per scene: its own `level`, or an estimate for a scene that has none.
 
-    The estimate is the scene's level times its palette's mean luma, on the
-    scale of the table's brightest scene.
+    The estimate is the scene's brightness times its palette's mean luma, on
+    the scale of the brightest scene that has a level.
     """
-    state = catalogue.defaults.area_state
-    table: dict[str, float] = dict(state.randomizer["pn"]) if state is not None else {}
+    table: dict[str, float] = {k: s.level for k, s in catalogue.scenes.items() if s.level is not None}
     raw = {k: _raw_level(s.bri, s.rgb) for k, s in catalogue.scenes.items() if s.rgb}
     top = max((v for k, v in raw.items() if k in table), default=0) or max(raw.values(), default=0) or 1
     return {**{k: float(min(100, round(v / top * 100))) for k, v in raw.items()}, **table}
@@ -213,32 +213,15 @@ def pick(rng: Any, out: Draw) -> Candidate | None:
     return rng.choices(playing, weights=[c.chance for c in playing])[0] if playing else None
 
 
-# --- Randomizer modes as playlists -------------------------------------------------
-
-
-def random_moods(catalogue: Catalogue) -> list[str]:
-    """The moods the randomizer draws from: its own list, then every seasonal mood. The caller drops those out of season."""
-    state, moods = catalogue.defaults.area_state, catalogue.moods
-    listed = state.randomizer["base_moods"] if state is not None else []
-    return [*(m for m in listed if m in moods and not moods[m].seasonal), *(m for m, record in moods.items() if record.seasonal)]
+# --- Built-in mixes ------------------------------------------------------------------
 
 
 def builtin_playlists(catalogue: Catalogue) -> dict[str, Playlist]:
-    """The `time_fit` and `colorful` modes, written as playlists. Empty without randomizer settings."""
-    state = catalogue.defaults.area_state
-    if state is None:
-        return {}
-    rand = state.randomizer
-    moods = random_moods(catalogue)
-    entries = lambda skip: {m: PlaylistEntry() for m in moods if m not in skip}  # noqa: E731
-    fit = {"night": rand["fit"]["lo"], "day": rand["fit"]["hi"], "tolerance": rand["tolerance"], "min_pool": rand["min_pool"]}
-
-    # The mode picks only scenes its brightness table holds.
-
-    unrated = {f"{m} / {s}": PlaylistEntry(weight=0) for m in moods if m not in COMPUTED_MOODS for s in catalogue.moods[m].scenes if s not in rand["pn"]}
+    """What `time_fit` and `colorful` play while no playlist claims them: every mood but the computed ones."""
+    moods = {m: PlaylistEntry() for m in catalogue.moods if m not in COMPUTED_MOODS}
     return {
-        "time_fit": Playlist(moods=entries(COMPUTED_MOODS), scenes=unrated, icon="mdi:sun-clock", spread=SPREAD_SCENES, brightness=fit),
-        "colorful": Playlist(moods=entries(rand["neutral_moods"]), icon="mdi:palette-swatch-variant", spread=SPREAD_MOODS),
+        "time_fit": Playlist(moods=dict(moods), icon="mdi:sun-clock", spread=SPREAD_SCENES, brightness=dict(TIME_FIT_BRIGHTNESS)),
+        "colorful": Playlist(moods=dict(moods), icon="mdi:palette-swatch-variant", spread=SPREAD_MOODS),
     }
 
 

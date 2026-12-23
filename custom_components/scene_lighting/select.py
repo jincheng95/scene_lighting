@@ -18,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import calls
-from .const import BACKEND_ENTITIES, DOMAIN
+from .const import DOMAIN
 from .entity import AreaEntity, setup_platform
 from .state import Slot
 from .state.layer import MISSING
@@ -41,10 +41,7 @@ class MoodSelect(AreaEntity, SelectEntity):
         return self.slot_value
 
     async def async_select_option(self, option: str) -> None:
-        if self.layer.backend == BACKEND_ENTITIES:
-            self.layer.set(self.slot, option, source="select")
-            return
-        await self.layer.write_slot(self.run(), self.slot, option, source="select")
+        self.layer.set(self.slot, option, source="select")
 
 
 class SceneSelect(AreaEntity, SelectEntity):

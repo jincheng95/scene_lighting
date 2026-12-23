@@ -5,12 +5,6 @@ import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
 import { stateFold } from "./state-table.js";
 
-const BACKEND_TEXT = {
-  helpers: "The house helpers hold the state. The integration publishes no entities.",
-  mirror: "The integration holds the state and keeps the house helpers in step.",
-  entities: "The integration holds the state. The house helpers are not read or written.",
-};
-
 export class HouseView {
   constructor(ctx) {
     this.ctx = ctx;
@@ -33,8 +27,8 @@ export class HouseView {
         "div",
         { class: "card" },
         h("h2", null, "House state"),
-        h("p", null, BACKEND_TEXT[this.state.backend] || ""),
-        stateFold(this.folds, "house", slotsOf(this.state.slots, ""), { diff: this.state.mirror_diff, open: (id) => this.ctx.entity(id) }),
+        h("p", null, "What the integration holds for the whole house, in no single area."),
+        stateFold(this.folds, "house", slotsOf(this.state.slots, ""), { open: (id) => this.ctx.entity(id) }),
       ),
     );
   }

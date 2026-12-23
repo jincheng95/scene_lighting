@@ -6,10 +6,7 @@ import { h, replace } from "../lib/dom.js";
 import { moodIcon } from "../lib/icons.js";
 import { MoodRecordsView } from "./mood-records.js";
 
-const SEASON_TEXT = {
-  entities: "The dates offer and withdraw the mood. The switch does it by hand, and holds until the dates next turn.",
-};
-const SEASON_OTHER = "The season automation offers and withdraws the mood. The dates here do not switch it.";
+const SEASON_TEXT = "The dates offer and withdraw the mood. The switch does it by hand, and holds until the dates next turn.";
 
 export class SeasonsView extends MoodRecordsView {
   constructor(ctx) {
@@ -38,7 +35,7 @@ export class SeasonsView extends MoodRecordsView {
         "div",
         { class: "card" },
         h("h2", null, "Seasons"),
-        h("p", { class: "muted" }, SEASON_TEXT[this.state.backend] || SEASON_OTHER),
+        h("p", { class: "muted" }, SEASON_TEXT),
         seasonal.length ? seasonal.map(([name, record]) => this.season(name, record, on[name])) : h("p", { class: "muted" }, "No mood is marked seasonal."),
       ),
     );

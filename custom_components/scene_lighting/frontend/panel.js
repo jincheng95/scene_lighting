@@ -63,7 +63,7 @@ const TABS = [
     parts: [
       { id: "adaptive", title: "Adaptive", View: DefaultsView, options: { only: ADAPTIVE } },
       { id: "sleep", title: "Sleep", View: DefaultsView, options: { only: ["sleep"] } },
-      { id: "randomizer", title: "Randomizer", View: DefaultsView, options: { only: ["area_state"] } },
+      { id: "scene-browser", title: "Scene browser", View: DefaultsView, options: { only: ["area_state"] } },
       { id: "wled-effects", title: "WLED effects", View: DefaultsView, options: { only: ["wled_roles"] } },
       { id: "defaults", title: "Defaults", View: DefaultsView, options: { except: OWN_PART } },
       { id: "house", title: "House", View: HouseView },

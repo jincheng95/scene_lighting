@@ -246,6 +246,9 @@ export class SceneEditorView {
           this.slot(`${at}.warm`),
         ),
       ),
+      checkbox((d.level ?? null) !== null, (on) => (on ? (d.level = 50) : delete d.level, redraw()), "Set how bright the scene looks"),
+      (d.level ?? null) !== null ? field("Perceived brightness (0–100)", rangeInput({ value: d.level, min: 0, max: 100, label: "Perceived brightness", onInput: (v) => ((d.level = v), onInput()) }), this.slot(`${at}.level`)) : null,
+      h("span", { class: "help" }, "Playlists that follow the sun match scenes on this. Without it they estimate it from the brightness and the palette."),
       field("Scene preset id", textInput(d.sp_preset_id, (v) => ((d.sp_preset_id = v), onInput()), { class: "grow" }), h("span", null, h("span", { class: "help" }, "The scene_presets preset that paints the colour lights."), this.slot(`${at}.sp_preset_id`))),
     );
 

@@ -8,11 +8,12 @@ import logging
 from typing import Any
 
 from homeassistant.core import Event, callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_state_change_event
 
 from ..decisions import note_branch, note_read
 from ..filters import to_int
-from ..hassview import expand, expanded_ids, label_entities, native, state_attr, states
+from ..hassview import expand, expanded_ids, label_entities, native, state_attr
 from ..labels import LIGHT_NO_AUTO, MAGIC_AREA_GROUP
 from ..state import layer as area_state
 from ..steps import Run
@@ -36,8 +37,15 @@ def watched(run: Run, proxy: Any, tracker: Any) -> list[str]:
 
 
 async def verify_area_lights_off(run: Run, data: Mapping[str, Any]) -> None:
-    """Wait for the area to go dark, then log any light the off left on."""
+    """Wait for the area to go dark, then log any light the off left on.
+
+    With `background` the call returns at once and the wait goes on by itself.
+    """
     hass = run.hass
+    if cv.boolean(data.get("background", False)):
+        note_branch("background")
+        run.step_async("verify_area_lights_off", {k: v for k, v in data.items() if k != "background"})
+        return
     proxy, tracker, exclude = data.get("proxy"), data.get("tracker"), data.get("exclude", [])
     wait = to_int(data.get("wait_seconds"), VERIFY_DEFAULT_WAIT)
 

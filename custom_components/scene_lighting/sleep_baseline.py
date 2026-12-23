@@ -78,11 +78,9 @@ def light_area(hass: HomeAssistant, entity_id: str) -> str | None:
     return device.area_id if device else None
 
 
-def sleeping(hass: HomeAssistant, catalogue: Catalogue, area: str) -> bool:
-    """The area's mood helper reads Adaptive and its scene helper reads Sleep."""
-    sleep = catalogue.defaults.sleep_or_default
-    mood, scene = sleep.helper("mood", area), sleep.helper("scene", area)
-    return bool(mood and scene) and area_state.is_on(hass, mood, MOOD_ADAPTIVE) and area_state.is_on(hass, scene, SCENE_SLEEP)
+def sleeping(hass: HomeAssistant, area: str) -> bool:
+    """The area sits on Adaptive:Sleep."""
+    return area_state.picked(hass, area) == (MOOD_ADAPTIVE, SCENE_SLEEP)
 
 
 def painted(hass: HomeAssistant, catalogue: Catalogue, area: str, light: str) -> bool:
@@ -121,7 +119,7 @@ def adaptive_plan(hass: HomeAssistant, catalogue: Catalogue, area: str, scene: s
         "k_max_override": row["k_max"],
     }
     settings = catalogue.defaults.adaptive
-    bounds = resolve_bounds(settings, area, overrides, lambda e: area_state.read(hass, e))
+    bounds = resolve_bounds(settings, overrides, area_state.bounds(hass, area))
     sun = sun_position(settings, lambda e: states(hass, e))
     profiles = {light: profile_from_hass(hass, light)}
     return plan_adaptive_paint(
@@ -193,7 +191,7 @@ def async_setup_sleep_baseline(hass: HomeAssistant, loaded: Callable[[HomeAssist
         if calls.is_ours(hass, new.context):
             return
         area = light_area(hass, light)
-        if area is None or in_flight(hass).get(area) or not sleeping(hass, catalogue, area):
+        if area is None or in_flight(hass).get(area) or not sleeping(hass, area):
             return
         if not painted(hass, catalogue, area, light):
             return
@@ -231,7 +229,7 @@ async def correct(hass: HomeAssistant, catalogue: Catalogue, area: str, light: s
             if elapsed < wled.FADE_WAIT:
                 note_branch("fade wait")
                 await asyncio.sleep(wled.FADE_WAIT - elapsed)
-        if not is_state(hass, light, STATE_ON) or not sleeping(hass, catalogue, area) or in_flight(hass).get(area):
+        if not is_state(hass, light, STATE_ON) or not sleeping(hass, area) or in_flight(hass).get(area):
             note_branch("moved on")
             return
         note_branch("baseline")

@@ -24,7 +24,7 @@ import random
 
 # Bump when a drawing changes, so cached revisions and ETags move on.
 
-ART_VERSION = 4
+ART_VERSION = 5
 
 HEIGHT = 400
 DEFAULT_KELVIN = (2700, 5000)
@@ -755,7 +755,7 @@ def _gradient(c: Canvas) -> None:
     c.fill(c.radial(a, c.h * 1.1, (0, lighter(cols[0], 0.6), 0.55), (1, cols[0], 0)))
 
 
-def _snow_kaleidoscope(c: Canvas) -> None:
+def _kaleidoscope(c: Canvas) -> None:
     """A snowflake seen through a kaleidoscope. One sliver of ice facets and branches, mirrored twelve times."""
     pal = c.shuffled()
     deep = min(pal, key=lum)
@@ -1031,121 +1031,85 @@ def _great_wave(c: Canvas) -> None:
     c.body.append("</g>")
 
 
+def packed(rng: random.Random, w: float, h: float, *, big: float, small: float, cover: float) -> list[tuple[float, float, float]]:
+    """Circles packed until they cover the share `cover` of a frame. They touch without overlapping, and the outer ones run past the edge.
+
+    Large circles go in first, each touching two others. Then the widest gap
+    left takes the largest circle that fits, down to the radius `small`.
+    """
+    disks: list[tuple[float, float, float]] = [(w * rng.uniform(0.35, 0.65), h * rng.uniform(0.35, 0.65), big)]
+
+    def gap(x: float, y: float) -> float:
+        return min(math.hypot(x - u, y - v) - q for u, v, q in disks)
+
+    for k in range(14 + round(9 * w / h)):
+        r = big * rng.choice((1, 0.82, 0.66, 0.5) if k < 8 else (0.66, 0.5, 0.38))
+        spots = []
+        for i, (x1, y1, r1) in enumerate(disks):
+            for x2, y2, r2 in disks[:i] or [(x1 + r1 + r, y1, 0.0)]:
+                far, p, q = math.hypot(x2 - x1, y2 - y1), r1 + r, r2 + r
+                if not abs(p - q) < far < p + q:
+                    continue
+                run = (p * p - q * q + far * far) / (2 * far)
+                rise = math.sqrt(max(0.0, p * p - run * run))
+                ux, uy = (x2 - x1) / far, (y2 - y1) / far
+                for turn in (1, -1):
+                    x, y = x1 + run * ux - turn * rise * uy, y1 + run * uy + turn * rise * ux
+                    if -r * 0.4 < x < w + r * 0.4 and -r * 0.4 < y < h + r * 0.4 and gap(x, y) > r - 0.01:
+                        spots.append((x, y))
+        if spots:
+            disks.append((*rng.choice(spots), r))
+
+    # `room` holds the distance from each grid point to the nearest circle.
+
+    step = max(w, h) / 110 if max(w, h) > 5 * min(w, h) else min(w, h) / 66
+    grid = [((i + 0.5) * step, (j + 0.5) * step) for j in range(math.ceil(h / step)) for i in range(math.ceil(w / step))]
+    room = [gap(x, y) for x, y in grid]
+    while sum(1 for v in room if v <= 0) < cover * len(room):
+        k = max(range(len(room)), key=room.__getitem__)
+        (x, y), r, reach = grid[k], room[k], step / 2
+        while reach > 0.2:
+            x2, y2 = max(((min(max(x + dx * reach, 0), w), min(max(y + dy * reach, 0), h)) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))), key=lambda at: gap(*at))
+            if (wider := gap(x2, y2)) > r + 0.01:
+                x, y, r = x2, y2, wider
+            else:
+                reach /= 2
+        if r < small:
+            break
+        r = min(r, big)
+        disks.append((x, y, r))
+        room = [min(v, math.hypot(u - x, t - y) - r) for v, (u, t) in zip(room, grid, strict=True)]
+    return disks
+
+
 def _bubbles(c: Canvas) -> None:
-    """A raft of bubbles under water. Surface tension pulls them together and flattens the walls they share, and some carry a fractal on their skin."""
+    """Wet, glossy bubbles packed edge to edge. Light pools at the foot of each one and the sky shines on its shoulder."""
     pal = c.shuffled()
     deep = min(pal, key=lum)
-    pale = max(pal, key=lum)
-    water = bluest(pal)[0]
-    c.fill(c.linear((0, 0), (0, c.h), (0, lighter(water, 0.25), 1), (0.45, mix(water, darker(deep, 0.3), 0.45), 1), (1, darker(mix(water, deep, 0.6), 0.62), 1)))
-    for _ in range(4):
-        x, wide = c.rng.uniform(-0.1, 1) * c.w, c.h * c.rng.uniform(0.08, 0.24)
-        c.path(f"M{n(x)},0 L{n(x + wide)},0 L{n(x + wide * 1.9 - 90)},{c.h} L{n(x - 90)},{c.h} Z", c.linear((0, 0), (0, c.h), (0, lighter(pale, 0.5), 0.26), (0.8, pale, 0)), c.blur(9))
+    c.fill(c.linear((0, 0), (c.w, c.h), (0, darker(rich(pal[0]), 0.62), 1), (1, darker(rich(deep), 0.78), 1)))
 
-    # Each new bubble touches one already in the raft. The spot nearest the middle wins.
+    # One ball of radius 100 per colour, drawn once and reused at every size.
 
-    mid = (c.w * c.rng.uniform(0.46, 0.54), c.h * c.rng.uniform(0.46, 0.54))
-    stretch = max(1.0, c.w / c.h)
-    raft = [(mid[0], mid[1], c.h * c.rng.uniform(0.2, 0.24))]
-    sizes = [c.h * v for v in [*(c.rng.uniform(0.13, 0.19) for _ in range(6)), *(c.rng.uniform(0.07, 0.12) for _ in range(12)), *(c.rng.uniform(0.03, 0.06) for _ in range(22))]]
-    for r in sizes:
-        best: tuple[float, float, float] | None = None
-        for _ in range(70):
-            x, y, near = c.rng.choice(raft)
-            a = c.rng.uniform(0, math.tau)
-            px, py = x + (near + r) * 0.88 * math.cos(a), y + (near + r) * 0.88 * math.sin(a)
-            if any(math.hypot(px - qx, py - qy) < (r + q) * 0.86 for qx, qy, q in raft):
-                continue
-            far = math.hypot((px - mid[0]) / stretch, py - mid[1])
-            if best is None or far < best[0]:
-                best = (far, px, py)
-        if best:
-            raft.append((best[1], best[2], r))
-    loose = [(c.rng.uniform(0, c.w), c.rng.uniform(0, c.h), c.h * c.rng.uniform(0.008, 0.028)) for _ in range(26)]
-    loose = [b for b in loose if all(math.hypot(b[0] - x, b[1] - y) > b[2] + r + 3 for x, y, r in raft)]
-    marked = 0
-    for k, (x, y, r) in enumerate([*loose, *raft]):
-        tone, second = pal[k % len(pal)], pal[(k + 1) % len(pal)]
-        paint = c.radial((x, y), r, (0, lighter(tone, 0.2), 0.16), (0.55, tone, 0.36), (0.8, second, 0.62), (0.93, lighter(second, 0.35), 0.85), (1, lighter(tone, 0.75), 0.95))
-        rim = f'stroke="{hexc(lighter(tone, 0.72))}" stroke-width="{1 + r / 70:.1f}" stroke-linejoin="round"'
-        if r < c.h * 0.029:
-            c.body.append(f'<circle cx="{n(x)}" cy="{n(y)}" r="{n(r)}" fill="{paint}" {rim}/>')
-            continue
-        points = 24 + int(r / 4)
-        skin: list[Point] = [(x + r * math.cos(math.tau * i / points), y + r * math.sin(math.tau * i / points)) for i in range(points)]
-        for qx, qy, q in raft:
-            gap = math.hypot(qx - x, qy - y)
-            if 0 < gap < r + q and len(skin) > 2:
-                nx, ny = (qx - x) / gap, (qy - y) / gap
-                skin = cut(skin, nx, ny, nx * x + ny * y + (gap * gap + r * r - q * q) / (2 * gap))
-        if len(skin) < 3:
-            continue
-        d = "M" + " L".join(f"{n(px)},{n(py)}" for px, py in skin) + " Z"
-        c.path(d, paint, rim)
-        if r > c.h * 0.085 and marked < 8 and (marked < 2 or c.rng.random() < 0.7):
-            clip = c._id()
-            c.defs.append(f'<clipPath id="{clip}"><path d="{d}"/></clipPath>')
-            c.body.append(f'<g clip-path="url(#{clip})">{fractal(marked % 3, (x, y), r, lighter(second, 0.6), c.rng.uniform(0, math.tau))}</g>')
-            marked += 1
-        a1, a2 = math.radians(196), math.radians(262)
-        c.line(f"M{n(x + r * 0.8 * math.cos(a1))},{n(y + r * 0.8 * math.sin(a1))} A{n(r * 0.8)},{n(r * 0.8)} 0 0 1 {n(x + r * 0.8 * math.cos(a2))},{n(y + r * 0.8 * math.sin(a2))}", "#fff", round(max(1.2, r * 0.07), 1), 'stroke-linecap="round" stroke-opacity="0.8"')
-        c.body.append(f'<circle cx="{n(x + r * 0.5)}" cy="{n(y + r * 0.56)}" r="{n(r * 0.05)}" fill="#fff" fill-opacity="0.7"/>')
-
-
-def fractal(kind: int, at: Point, r: float, tone: Sequence[int], turn: float) -> str:
-    """A fractal wrapped over a ball of radius `r`: frost, a rosette of rings or a set of spiral arms."""
-
-    def ball(x: float, y: float) -> Point:
-        far = math.hypot(x, y)
-        bulge = math.sin(min(far, 1) * 1.45) / math.sin(1.45) / far if far else 1
-        return at[0] + x * bulge * r, at[1] + y * bulge * r
-
-    ink = hexc(tone)
-    if kind == 0:
-        lines: dict[int, list[str]] = {}
-
-        def grow(x: float, y: float, a: float, size: float, depth: int) -> None:
-            x2, y2 = x + size * math.cos(a), y + size * math.sin(a)
-            (p, q), (s, v) = ball(x, y), ball(x2, y2)
-            lines.setdefault(depth, []).append(f"M{n(p)},{n(q)}L{n(s)},{n(v)}")
-            if depth:
-                for lean in (-0.75, 0.0, 0.75):
-                    grow(x2, y2, a + lean, size * (0.62 if lean else 0.74), depth - 1)
-
-        for k in range(6):
-            grow(0, 0, turn + math.tau * k / 6, 0.36, 3)
-        return "".join(f'<path d="{"".join(d)}" fill="none" stroke="{ink}" stroke-opacity="0.85" stroke-linecap="round" stroke-width="{r * (0.011 + 0.008 * depth):.1f}"/>' for depth, d in lines.items())
-    solids: list[str] = []
-    rings: list[str] = []
-
-    def dot(x: float, y: float, size: float, solid: bool) -> None:
-        px, py = ball(x, y)
-        flat = size * r * (1.25 - 0.6 * min(1, math.hypot(x, y)) ** 2)
-        (solids if solid else rings).append(f'<circle cx="{n(px)}" cy="{n(py)}" r="{flat:.1f}"/>')
-
-    if kind == 1:
-
-        def rosette(x: float, y: float, size: float, depth: int) -> None:
-            dot(x, y, size, solid=depth == 0)
-            if depth:
-                rosette(x, y, size / 3, depth - 1)
-                for k in range(6):
-                    a = turn + math.tau * k / 6
-                    rosette(x + size * 0.667 * math.cos(a), y + size * 0.667 * math.sin(a), size / 3, depth - 1)
-
-        rosette(0, 0, 0.86, 2)
-    else:
-        for arm in range(5):
-            for k in range(15):
-                far = 0.93 * 0.83**k
-                a = turn + math.tau * arm / 5 + k * 0.33
-                x, y = far * math.cos(a), far * math.sin(a)
-                dot(x, y, far * 0.13, solid=k % 2 == 1)
-                if k < 7:
-                    for m in range(1, 4):
-                        b = a + 0.9 + m * 0.5
-                        dot(x + far * 0.2 * math.cos(b), y + far * 0.2 * math.sin(b), far * 0.045 / m**0.4, solid=True)
-    return f'<g fill="{ink}" fill-opacity="0.8">{"".join(solids)}</g><g fill="{ink}" fill-opacity="0.1" stroke="{ink}" stroke-opacity="0.85" stroke-width="{max(0.7, r * 0.014):.1f}">{"".join(rings)}</g>'
+    shine = c.blur(5)
+    balls = []
+    for k, tone in enumerate(pal):
+        second = pal[(k + 1) % len(pal)]
+        full, pool = rich(tone), lighter(mix(tone, second, 0.4), 0.28)
+        ref, clip = c._id(), c._id()
+        body = c.radial((-22, -30), 135, (0, lighter(tone, 0.12), 1), (0.3, mix(tone, full, 0.35), 1), (0.68, full, 1), (1, darker(mix(full, rich(second), 0.55), 0.5), 1))
+        foot = c.radial((18, 62), 74, (0, pool, 0.95), (0.45, mix(pool, second, 0.4), 0.5), (1, second, 0))
+        sky = c.linear((0, -88), (0, -14), (0, WHITE, 0.88), (0.5, WHITE, 0.24), (1, WHITE, 0))
+        c.defs.append(
+            f'<clipPath id="{clip}"><circle r="100"/></clipPath><g id="{ref}"><circle r="100" fill="{body}"/><g clip-path="url(#{clip})">'
+            f'<circle r="100" fill="{foot}"/>'
+            f'<circle r="97" fill="none" stroke="{hexc(darker(full, 0.6))}" stroke-opacity="0.5" stroke-width="10" {shine}/>'
+            f'<path d="M-68,58 A89,89 0 0 0 78,43" fill="none" stroke="{hexc(lighter(pool, 0.5))}" stroke-opacity="0.85" stroke-width="7" stroke-linecap="round" {shine}/></g>'
+            f'<ellipse cx="-8" cy="-50" rx="67" ry="40" transform="rotate(-14)" fill="{sky}"/>'
+            f'<ellipse cx="-43" cy="-52" rx="17" ry="9.5" transform="rotate(-42 -43 -52)" fill="#fff"/><circle cx="-65" cy="-25" r="5" fill="#fff" fill-opacity="0.9"/></g>'
+        )
+        balls.append(ref)
+    for k, (x, y, r) in enumerate(packed(c.rng, c.w, c.h, big=c.h * c.rng.uniform(0.21, 0.25), small=c.h * 0.012, cover=0.91)):
+        c.body.append(f'<use href="#{balls[k % len(balls)]}" transform="translate({n(x)},{n(y)}) scale({r / 100:.3f})"/>')
 
 
 _DRAW = {
@@ -1164,7 +1128,7 @@ _DRAW = {
     "pills": _pills,
     "tubes": _tubes,
     "gradient": _gradient,
-    "snow_kaleidoscope": _snow_kaleidoscope,
+    "kaleidoscope": _kaleidoscope,
     "facets": _facets,
     "contours": _contours,
     "loops": _loops,
@@ -1176,7 +1140,7 @@ TYPES = tuple(_DRAW)
 
 # Names an older catalogue or image address can still hold, and the type that took each one over.
 
-RETIRED_TYPES = {"layers": "hills", "canyon": "hills"}
+RETIRED_TYPES = {"layers": "hills", "canyon": "hills", "snow_kaleidoscope": "kaleidoscope"}
 
 # The type a mood draws when its record names none. A scene in no mood, and a mood
 # that is not listed here, draw the default.
@@ -1185,7 +1149,7 @@ DEFAULT_TYPE = "gradient"
 MOOD_TYPES = {
     "Adaptive": "horizon",
     "Halloween": "rays",
-    "Christmas": "snow_kaleidoscope",
+    "Christmas": "kaleidoscope",
     "Cozy": "hills",
     "Lush": "hills",
     "Dreamy": "glass",
@@ -1197,7 +1161,7 @@ MOOD_TYPES = {
     "Pure": "gradient",
     "Wanderlust": "contours",
     "Rustic": "hills",
-    "Winter": "snow_kaleidoscope",
+    "Winter": "kaleidoscope",
     "Party": "liquid",
     "Sports": "streams",
     "Occasions": "arcs",

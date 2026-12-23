@@ -9,7 +9,7 @@
 // The server validates every save against the schema.
 
 import { button, toggleSwitch } from "../lib/controls.js";
-import { backendOf, helpEntries, liveValue, recordOf, uncovered, visibleSections } from "../lib/defaults.js";
+import { helpEntries, liveValue, recordOf, uncovered } from "../lib/defaults.js";
 import { clone, deepEqual } from "../lib/diff.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
@@ -157,7 +157,7 @@ export class DefaultsView {
   }
 
   sections(spec) {
-    const out = visibleSections(spec, backendOf(this.data.defaults)).map((s) =>
+    const out = spec.sections.map((s) =>
       this.folds.section({
         id: `${this.key}:${s.title}`,
         tag: "h3",
@@ -241,14 +241,12 @@ export class DefaultsView {
       case "entity":
         return entityPicker({ hass: this.ctx.hass(), value, domains: f.domain, label: f.label, onChange: set });
       case "text":
-      case "service":
       case "template":
         return h("input", {
           type: "text",
           class: "wide",
           value: value ?? "",
           "aria-label": f.label,
-          placeholder: f.control === "service" ? "domain.service" : "",
           oninput: (ev) => set(ev.target.value),
         });
       case "lines":

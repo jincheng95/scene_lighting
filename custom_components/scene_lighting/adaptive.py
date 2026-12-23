@@ -18,8 +18,6 @@ from .colour import Bounds, lut_rgbw
 from .filters import to_float, to_int
 from .labels import LightProfile, adaptive_level
 
-UNSET_STATES = ("unknown", "unavailable", "None", None)
-
 BOUND_KEYS = ("min_brightness", "max_brightness", "min_kelvin", "max_kelvin")
 
 
@@ -35,39 +33,16 @@ class PaintCall:
         return {**self.data, "entity_id": list(self.entity_ids)}
 
 
-def helper_slug(settings: AdaptiveSettings, area_id: str) -> str:
-    """PAL `al_slug`: an area id as its bound helpers spell it."""
-    return settings.helper_slug_aliases.get(area_id, area_id)
+def resolve_bounds(settings: AdaptiveSettings, overrides: Mapping[str, Any], area_limits: Mapping[str, Any]) -> Bounds:
+    """PAL [0]: an override above 0, else the area's own limit, else the house limit.
 
-
-def resolve_bounds(
-    settings: AdaptiveSettings,
-    area_id: str,
-    overrides: Mapping[str, Any],
-    read_state: Callable[[str], Any],
-) -> Bounds:
-    """PAL [0]: an override above 0, else the per-area helper, else the global helper.
-
-    `overrides` holds the script fields `bri_min_override`, `bri_max_override`,
-    `k_min_override` and `k_max_override`. `read_state` answers like the
-    `states()` template function. A global helper that does not parse falls
-    back to the catalogue's hard default; a per-area helper that does not parse
-    raises, as the script does.
+    `overrides` holds the service fields `bri_min_override`, `bri_max_override`,
+    `k_min_override` and `k_max_override`. `area_limits` holds only the limits
+    the area sets.
     """
-    slug = helper_slug(settings, area_id)
-    fields = dict(zip(BOUND_KEYS, ("bri_min_override", "bri_max_override", "k_min_override", "k_max_override"), strict=True))
-    values: dict[str, int] = {}
-    for key, override_field in fields.items():
-        override = to_int(overrides.get(override_field, 0))
-        if override > 0:
-            values[key] = override
-            continue
-        per_area = read_state(settings.area_helpers[key].format(slug=slug))
-        if per_area not in UNSET_STATES:
-            values[key] = to_int(per_area)
-        else:
-            values[key] = to_int(read_state(settings.global_helpers[key]), settings.fallback[key])
-    return Bounds(values["min_brightness"], values["max_brightness"], values["min_kelvin"], values["max_kelvin"])
+    fields = zip(BOUND_KEYS, ("bri_min_override", "bri_max_override", "k_min_override", "k_max_override"), strict=True)
+    values = [max(to_int(overrides.get(field, 0)), 0) or to_int(area_limits.get(key, 0)) or settings.limits[key] for key, field in fields]
+    return Bounds(*values)
 
 
 def sun_position(settings: AdaptiveSettings, read_state: Callable[[str], Any]) -> float:

@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -23,7 +23,6 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from .const import DOMAIN
 from .state import SIGNAL_SLOT, Slot, StateLayer, device_identifier, layer_of
 from .state.layer import MISSING, ON
-from .steps import Run
 
 UID_SEPARATOR = "/"
 
@@ -71,18 +70,17 @@ class AreaEntity(RestoreEntity, Entity):
     def slot_value(self) -> str:
         return self.layer.get(self.slot)
 
-    def run(self) -> Run:
-        return Run(self.hass, Context(), self.layer.catalogue)
-
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         if self.owns_slot:
             self.layer.published[self.entity_id] = self.slot
             self.layer.entity_of[self.slot] = self.entity_id
-            if self.slot.key not in self.layer.values and (last := await self.async_get_last_state()) is not None:
+            unset = self.slot.key not in self.layer.values or self.slot.key in self.layer.seeded
+            if unset and (last := await self.async_get_last_state()) is not None:
                 restored = self.restored(last)
                 if restored not in MISSING:
                     self.layer.values[self.slot.key] = restored
+                    self.layer.seeded.discard(self.slot.key)
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_SLOT, self._slot_changed))
 
     def restored(self, last: Any) -> str:
@@ -120,9 +118,6 @@ class HouseEntity(Entity):
     def slot_on(self) -> bool | None:
         value = self.layer.get(self.slot)
         return None if value in MISSING else value == ON
-
-    def run(self) -> Run:
-        return Run(self.hass, Context(), self.layer.catalogue)
 
     async def async_added_to_hass(self) -> None:
         self.layer.published[self.entity_id] = self.slot

@@ -35,7 +35,7 @@ class AreaNumber(AreaEntity, NumberEntity):
         return to_float(self.slot_value, 0)
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.layer.write_slot(self.run(), self.slot, value, source="number")
+        self.layer.set(self.slot, value, source="number")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddConfigEntryEntitiesCallback) -> None:

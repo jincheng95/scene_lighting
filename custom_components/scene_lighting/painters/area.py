@@ -23,7 +23,7 @@ from ..catalogue.schema import AreaSettings
 from ..const import GLOW_CLAMP_PCT, GLOW_DIVISOR, GLOW_SCENE_CLAMP, MOOD_ADAPTIVE, SCENE_DEFAULT, SCENE_SLEEP
 from ..decisions import note_branch, note_read
 from ..filters import ha_round, to_float, to_int
-from ..hassview import area_entities, device_entities, device_id, expand, expanded_ids, is_state, label_entities, native, state_attr, states
+from ..hassview import area_entities, device_entities, device_id, expanded_ids, is_state, label_entities, native, state_attr
 from ..labels import (
     FIXED_CT_LABELS,
     LIGHT_NO_ADAPTIVE,
@@ -39,17 +39,9 @@ from ..resolvers import resolve_scene_preset
 from ..steps import Run
 from .. import wled
 from ..state import layer as area_state
+from ..state.slots import TRACKER
 
 RGB_MODES = ("rgb", "rgbw", "rgbww", "hs", "xy")
-
-
-def slug_for(aliases: Mapping[str, str], area: Any) -> Any:
-    return aliases.get(area, area) if isinstance(area, str) else area
-
-
-def tracker_for(settings: AreaSettings, area: Any) -> str:
-    """AMAL `tracking_entity`: the area's tracker helper."""
-    return settings.tracker.format(slug=slug_for(settings.tracker_slug_aliases, area))
 
 
 def exclude_list(run: Run, area: Any, exclude: Any) -> list[str]:
@@ -62,7 +54,7 @@ def exclude_list(run: Run, area: Any, exclude: Any) -> list[str]:
 
 
 def bound_overrides(settings: AreaSettings, area: Any, scene: Any) -> dict[str, int]:
-    """AMAL `al_*_ov`: the scene's Adaptive bounds, 0 where the helpers decide."""
+    """AMAL `al_*_ov`: the scene's Adaptive bounds, 0 where the area or the house decides."""
     row = settings.area_preset_bounds.get(area, {}).get(scene) or settings.preset_bounds.get(scene)
     return dict(row) if row else {"bri_min": 0, "bri_max": 0, "k_min": 0, "k_max": 0}
 
@@ -99,7 +91,7 @@ class Pools:
 def read_pools(run: Run, area: Any, excluded: list[str]) -> Pools:
     """AMAL [1]: pools from the MA groups, labels and the WLED device state."""
     hass, settings = run.hass, run.areas
-    slug = slug_for(settings.group_slug_aliases, area)
+    slug = settings.group_slug_aliases.get(area, area)
     no_auto = label_entities(hass, LIGHT_NO_AUTO) + label_entities(hass, MAGIC_AREA_GROUP)
 
     def members(group: str) -> list[str]:
@@ -151,13 +143,14 @@ class AreaPaint:
         self.transition = to_float(data.get("transition", 0))
         settings = run.areas
         self.excluded = exclude_list(run, self.area, data.get("exclude_entities", []))
-        self.tracker = tracker_for(settings, self.area)
+        slot = area_state.zone_slot(self.hass, TRACKER, self.area)
+        self.tracker = area_state.id_for(self.hass, slot)
         self.pools = read_pools(run, self.area, self.excluded)
 
         mood = data.get("mood", "")
         preset = data.get("preset", "")
         self.is_resume = mood == "" or preset == ""
-        parts = tracker_parts(area_state.read(self.hass, self.tracker))
+        parts = tracker_parts(area_state.get(self.hass, slot))
         self.mood = native(mood) if mood != "" else native(parts[0] if parts else MOOD_ADAPTIVE)
         self.preset = native(preset) if preset != "" else native(parts[1] if parts else SCENE_DEFAULT)
         bound_scene = preset if preset != "" else (parts[1] if parts else SCENE_DEFAULT)
@@ -444,7 +437,7 @@ class AreaPaint:
         sp_target = [e for e in p.rgb if e not in functional] + p.standalone
         low, high = GLOW_SCENE_CLAMP
         glow_bri = max(low, min(ha_round(to_int(scene["preset_bri"]) / GLOW_DIVISOR), high))
-        exact_glow = [e for e in wled.exact_active(hass, self.run.helper("exact_preset_active")) if e in sp_target]
+        exact_glow = [e for e in wled.exact_active(hass) if e in sp_target]
         dominant = scene.get("dominant") or []
         dom_label = label_entities(hass, SCENE_DOMINANT_COLOUR_ONLY)
         dom_lights = [e for e in sp_target if e not in exact_glow and e in dom_label] if len(dominant) == 3 else []
@@ -484,4 +477,4 @@ async def apply_area_lighting(run: Run, data: Mapping[str, Any]) -> None:
     await AreaPaint(run, data)()
 
 
-__all__ = ["AreaPaint", "apply_area_lighting", "bound_overrides", "expand", "read_pools", "tracker_for"]
+__all__ = ["AreaPaint", "apply_area_lighting", "bound_overrides", "read_pools"]

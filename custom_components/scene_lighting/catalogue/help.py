@@ -11,7 +11,7 @@ Controls:
 - `switch`, `number`, `text`: one value
 - `select`: one of `options` [{value, title}]
 - `entity`: one entity id, picked from the `domain` list when one is given
-- `service`: one service id; `template`: an entity id with a placeholder
+- `template`: an entity id with a placeholder
 - `lines`: a list of strings, one per line
 - `map`: key to value rows; `value` says `text`, `number` or `entity`
 - `bounds`: scene to four limits; `area_bounds`: area to a `bounds` table
@@ -22,8 +22,7 @@ text when it has none.
 
 A path of "" means the whole record. An entry edits the record of its own
 name, or the one `record` names; a `partial` entry shows only some of that
-record's fields. A field or section with `backends` shows only while the area
-state lives in one of them. JSON editing still reaches a hidden field.
+record's fields.
 """
 
 from __future__ import annotations
@@ -31,18 +30,15 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from ..const import BACKEND_ENTITIES, BACKEND_HELPERS, BACKEND_MIRROR
-from .schema import LutSettings, SleepSettings, StateSettings
+from .schema import AreaStateSettings, LutSettings, PipelineSettings, SleepSettings, StateSettings
 
 
 def _f(path: str, control: str, label: str, help_text: str, **extra: Any) -> dict[str, Any]:
     return {"path": path, "control": control, "label": label, "help": help_text, **extra}
 
 
-def _section(title: str, fields: list[dict[str, Any]], *, help_text: str = "", advanced: bool = False, backends: tuple[str, ...] = ()) -> dict[str, Any]:
+def _section(title: str, fields: list[dict[str, Any]], *, help_text: str = "", advanced: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {"title": title, "fields": fields}
-    if backends:
-        out["backends"] = list(backends)
     if help_text:
         out["help"] = help_text
     if advanced:
@@ -50,13 +46,8 @@ def _section(title: str, fields: list[dict[str, Any]], *, help_text: str = "", a
     return out
 
 
-# The backends that read the house helpers. Under `entities` a lighting area ignores the helper names.
-
-WITH_HELPERS = (BACKEND_HELPERS, BACKEND_MIRROR)
-HELPER_FIELD = {"backends": list(WITH_HELPERS)}
-
 ADVANCED = "Advanced wiring"
-ADVANCED_HELP = "Helper names, routes and alias tables that connect the integration to the house. Change them only when you rename a helper or an area."
+ADVANCED_HELP = "Entity names that connect the integration to the house. Change them only when you rename one."
 
 _BOUND_LABELS = {
     "min_brightness": ("Lowest brightness", "%"),
@@ -98,7 +89,7 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                         "sun_position_entity",
                         "entity",
                         "Sun position sensor",
-                        "A sensor from -1 at night to 1 at midday. It drives Adaptive paint and the randomizer's time fit.",
+                        "A sensor from -1 at night to 1 at midday. It drives Adaptive paint and the playlists that follow the sun.",
                         domain=["sensor"],
                         live={"missing": "This sensor has no value now, so Adaptive paints at the fixed position below."},
                     ),
@@ -106,42 +97,9 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                 ],
             ),
             _section(
-                "House-wide limits",
-                [
-                    _f(
-                        f"global_helpers.{key}",
-                        "entity",
-                        label,
-                        "The number entity that holds this limit.",
-                        domain=["input_number", "number"],
-                        live={"unit": unit, "missing": "This entity has no value now, so the fallback below applies."},
-                    )
-                    for key, (label, unit) in _BOUND_LABELS.items()
-                ],
-                help_text="Adaptive stays within these wherever an area has no limit of its own. Set an area's own limits in the Areas tab.",
-            ),
-            _section(
-                "Fallback limits",
-                _bound_fields("fallback", "number", "Used only while the house-wide entity above has no value.", min=0, max=10000, step=1),
-                help_text="Brightness in percent, colour temperature in Kelvin.",
-            ),
-            _section(
-                ADVANCED,
-                [
-                    *_bound_fields("area_helpers", "template", "A per-area helper. {slug} stands for the area. It wins over the house-wide limit."),
-                    _f(
-                        "helper_slug_aliases",
-                        "map",
-                        "Helper names per area",
-                        "For an area whose helpers use another name than its area id: area id, then the name in the helper.",
-                        value="text",
-                        key_label="Area id",
-                        value_label="Helper slug",
-                    ),
-                ],
-                help_text=ADVANCED_HELP,
-                advanced=True,
-                backends=WITH_HELPERS,
+                "House limits",
+                _bound_fields("limits", "number", "Adaptive stays within this wherever an area has no limit of its own.", min=0, max=10000, step=1),
+                help_text="Set an area's own limits in the Areas tab.",
             ),
         ],
     },
@@ -187,25 +145,6 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                     _f("startup_grace", "number", "Start-up grace", "After Home Assistant starts, hand turn-ons are left alone for this long.", min=0, max=600, step=1, unit="s"),
                 ],
             ),
-            _section(
-                ADVANCED,
-                [
-                    _f("mood_helper", "template", "Mood helper", "The area's mood select. {slug} stands for the area."),
-                    _f("scene_helper", "template", "Scene helper", "The area's scene select. {slug} stands for the area."),
-                    _f(
-                        "helper_slug_aliases",
-                        "map",
-                        "Helper names per area",
-                        "For an area whose selects use another name than its area id.",
-                        value="text",
-                        key_label="Area id",
-                        value_label="Helper slug",
-                    ),
-                ],
-                help_text=ADVANCED_HELP,
-                advanced=True,
-                backends=WITH_HELPERS,
-            ),
         ],
     },
     "areas": {
@@ -226,8 +165,6 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             _section(
                 ADVANCED,
                 [
-                    _f("tracker", "template", "Area tracker", "A text helper that records each area's state, mood and scene. {slug} stands for the area.", **HELPER_FIELD),
-                    _f("tracker_slug_aliases", "map", "Tracker names per area", "For an area whose tracker uses another name than its area id.", value="text", key_label="Area id", value_label="Tracker slug", **HELPER_FIELD),
                     _f("groups.all_lights", "template", "All-lights group", "The Magic Areas group whose members form the area's light pool."),
                     _f("groups.overhead_lights", "template", "Overhead group", "Members get the scene palette or warm white, by colour support."),
                     _f("groups.accent_lights", "template", "Accent group", "Members join the scene palette as standalone lights."),
@@ -252,85 +189,19 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
         ],
     },
     "area_state": {
-        "title": "Randomizer",
-        "summary": "How the randomizer picks a mood and scene. Advanced wiring also names each area's mood and scene selects and the scene browser's helpers.",
+        "title": "Scene browser",
+        "summary": "The dashboard switches that say which areas a pick goes to, and how the override toggle reads an area.",
         "sections": [
             _section(
-                "Moods",
+                "Override toggle",
                 [
-                    _f("randomizer.base_moods", "lines", "Moods to pick from", "One mood per line. A mood the catalogue lacks is skipped. A seasonal mood joins by itself while it is in season, and is left out otherwise, listed here or not."),
-                    _f(
-                        "randomizer.seasonal",
-                        "map",
-                        "Season helpers",
-                        "The helper that holds each seasonal mood's switch. The mood itself says whether it is seasonal.",
-                        value="entity",
-                        domain=["input_boolean", "switch", "binary_sensor"],
-                        key_label="Mood",
-                        value_label="Switch",
-                        **HELPER_FIELD,
-                    ),
-                    _f("randomizer.neutral_moods", "lines", "Neutral moods", "One mood per line. A colourful pick leaves these out."),
+                    _f("tracker_fresh_seconds", "number", "Trust the last paint for", "After a paint, the toggle goes by what the area was told to do for this long. Later it goes by the light itself.", min=0, max=3600, step=1, unit="s"),
+                    _f("default_suffix", "text", "Default mood and scene", "Used when an area has never been painted, written as Mood:Scene."),
                 ],
-            ),
-            _section(
-                "Time fit",
-                [
-                    _f(
-                        "randomizer.fit.lo",
-                        "number",
-                        "Night target",
-                        "The perceived-brightness target when the sun position is -1.",
-                        min=0,
-                        max=100,
-                        step=1,
-                    ),
-                    _f(
-                        "randomizer.fit.hi",
-                        "number",
-                        "Midday target",
-                        "The perceived-brightness target when the sun position is 1.",
-                        min=0,
-                        max=100,
-                        step=1,
-                    ),
-                    _f(
-                        "randomizer.tolerance",
-                        "number",
-                        "Tolerance",
-                        "How far a scene may sit from the target. The window widens by 5 until enough scenes fit.",
-                        min=1,
-                        max=100,
-                        step=1,
-                    ),
-                    _f("randomizer.min_pool", "number", "Smallest pool", "The window widens until at least this many scenes fit.", min=1, max=1000, step=1),
-                    _f(
-                        "randomizer.pn",
-                        "map",
-                        "Perceived brightness per scene",
-                        "0 to 100 per scene. A scene without a number never wins a time-fit pick.",
-                        value="number",
-                        key_label="Scene",
-                        value_label="Brightness",
-                        min=0,
-                        max=100,
-                    ),
-                ],
-                help_text="A time-fit pick prefers scenes whose perceived brightness suits the sun's position.",
             ),
             _section(
                 ADVANCED,
                 [
-                    _f("areas", "json", "Area helpers", "Per area: the mood and scene selects, and the keep_off and keep_on switches a hand pick clears."),
-                    _f("blank_option", "text", "Blank scene option", "The option the options manager writes while it refills the scene list.", **HELPER_FIELD),
-                    _f("handshake_timeout", "number", "Handshake wait", "How long a mood change waits for the scene list to refill.", min=0, max=3600, step=1, unit="s", **HELPER_FIELD),
-                    _f("keep_on_pattern", "template", "Keep-on switch pattern", "Finds an area's slug from its keep_on switch. {slug} stands for the area."),
-                    _f("tracker", "template", "Area tracker", "The tracker the override toggle reads. {slug} stands for the area."),
-                    _f("tracker_fresh_seconds", "number", "Tracker freshness", "A tracker younger than this is trusted over the light's own state.", min=0, max=3600, step=1, unit="s"),
-                    _f("default_suffix", "text", "Default mood and scene", "Used when a tracker holds no mood and scene, written as Mood:Scene."),
-                    _f("routes.set_area_mood_scene", "service", "Set mood and scene", "The service the other steps call to set an area's mood and scene."),
-                    _f("routes.randomize_area_scene", "service", "Randomize", "The service the scene browser calls to randomize an area."),
-                    _f("routes.scene_browser_apply", "service", "Scene browser apply", "The service a favourite pick calls."),
                     _f("browser.areas", "json", "Scene browser areas", "Each row pairs a scene browser switch with the area it targets."),
                     _f("browser.popup", "template", "Pop-up switch", "{view} stands for the dashboard surface."),
                     _f("browser.target", "template", "Pop-up target select", "Names the area a pop-up targets. {view} stands for the surface."),
@@ -365,29 +236,23 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
         ],
     },
     "pipeline": {
-        "title": "Painter wiring",
-        "summary": "How many decisions the Decisions tab keeps, and the helpers and services the painters use for WLED presets and dynamic scenes.",
+        "title": "Decisions and dynamic scenes",
+        "summary": "How many decisions the Decisions tab keeps, and the switch that keeps scenes moving.",
         "sections": [
             _section(
                 "Decision log",
                 [_f("decision_log_size", "number", "Decisions kept per area", "Older decisions drop off the Decisions tab.", min=1, max=1000, step=1)],
             ),
             _section(
-                ADVANCED,
+                "Dynamic scenes",
                 [
                     _f("helpers.dynamic_scenes", "entity", "Dynamic scenes switch", "While it is on, a scene paint starts the dynamic scene loop.", domain=["input_boolean", "switch"]),
                     _f("helpers.dynamic_interval", "entity", "Dynamic scene interval", "A number helper with the loop's interval; 60 when it has no value.", domain=["input_number", "number"]),
-                    _f("helpers.external_preset_change", "entity", "External preset stamp", "The WLED sync automation stamps it when a device preset changes outside Home Assistant. A scene paint then leaves the device alone.", domain=["input_text", "text"]),
-                    _f("helpers.ha_preset_requests", "entity", "Preset request ledger", "Records the device presets Home Assistant asked for, newest five kept.", domain=["input_text", "text"]),
-                    _f("helpers.exact_preset_active", "entity", "Exact-preset lights", "Lists the lights now showing their own device preset.", domain=["input_text", "text"]),
-                    _f("scripts.paint_adaptive_lighting", "service", "Adaptive paint step", "The service each paint step calls. The seed names the live scripts, so shims and script modes keep working."),
-                    _f("scripts.apply_scene_preset_body", "service", "Scene paint step", "The service that paints a scene."),
-                    _f("scripts.apply_wled_area", "service", "WLED segment step", "The service that paints WLED segments by role."),
-                    _f("scripts.wled_exact_preset_release", "service", "Exact-preset release step", "The service that returns exact-preset lights to Solid."),
-                    _f("scripts.start_dynamic_scene_async", "service", "Dynamic scene step", "The service that starts the dynamic scene loop."),
-                    _f("verify_logger", "text", "Verify logger", "The logger name for the warning when an off leaves lights on."),
                 ],
-                help_text=ADVANCED_HELP,
+            ),
+            _section(
+                ADVANCED,
+                [_f("verify_logger", "text", "Verify logger", "The logger name for the warning when an off leaves lights on.")],
                 advanced=True,
             ),
         ],
@@ -397,24 +262,6 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
         "summary": "How long overrides last, and what a plain turn-on shows.",
         "sections": [
             _section(
-                "Storage",
-                [
-                    _f(
-                        "backend",
-                        "select",
-                        "State lives in",
-                        "Helpers keeps your helper entities. Entities drops them and lets the integration run override timers, seasons and the pre-sleep memory. Pick Mirror and save first: it copies the helpers' values. Then pick Entities. This choice goes away once you are on Entities.",
-                        options=[
-                            {"value": BACKEND_HELPERS, "title": "Helpers"},
-                            {"value": BACKEND_MIRROR, "title": "Mirror: entities and helpers"},
-                            {"value": BACKEND_ENTITIES, "title": "Entities"},
-                        ],
-                    ),
-                ],
-                help_text="The room controllers end overrides until the state lives in Entities.",
-                backends=WITH_HELPERS,
-            ),
-            _section(
                 "Overrides",
                 [
                     _f("keep_expiry_minutes", "number", "Override expiry", "A keep on or keep off override ends this long after it was set.", min=1, max=10080, step=1, unit="min"),
@@ -422,7 +269,6 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                     _f("keep_on_vacancy_minutes", "number", "Keep on ends after vacancy", "Keep on ends once every presence sensor of the zone has read off this long.", min=1, max=1440, step=1, unit="min"),
                     _f("scene_pick_timeout", "number", "Scene pick wait", "A mood picked alone takes its first scene after this wait.", min=1, max=3600, step=1, unit="s"),
                 ],
-                backends=(BACKEND_ENTITIES,),
             ),
             _section(
                 "Turn-on",
@@ -462,9 +308,9 @@ AREAS_HELP: dict[str, Any] = {
             ],
         ),
         _section(
-            "Legacy helpers",
-            [_f("legacy", "json", "Legacy helpers", "The helpers that held this area's state before. Mirror keeps them in step; Entities ignores them; the migration tools read them.")],
-            help_text="Used under Helpers and Mirror. Safe to clear once the house runs on Entities.",
+            "Old helpers",
+            [_f("legacy", "json", "Old helpers", "The helpers that held this area's state before. A caller that still sends one of their ids reaches the area's own state.")],
+            help_text="Safe to clear once no automation or dashboard names them.",
             advanced=True,
         ),
     ],
@@ -473,7 +319,7 @@ AREAS_HELP: dict[str, Any] = {
 # A record the panel can start from when the catalogue lacks it. The others
 # have required house facts, so the panel offers a JSON box instead.
 
-_BLANKS = {"lut": LutSettings, "sleep": SleepSettings, "state": StateSettings}
+_BLANKS = {"lut": LutSettings, "sleep": SleepSettings, "state": StateSettings, "pipeline": PipelineSettings, "area_state": AreaStateSettings}
 
 
 def areas_help() -> dict[str, Any]:

@@ -2,8 +2,8 @@
 
 A slot is one value: a zone's tracker or keep override, an area's mood or
 scene, a WLED bookkeeping text. `Refs` maps every entity id that has ever
-named a slot onto it. Those are the legacy helpers the catalogue lists, the
-ids the catalogue's templates build, and the integration's own entities.
+named a slot onto it, so a caller that still sends an old helper's id reaches
+the slot.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from typing import Any
 
 from homeassistant.const import LIGHT_LUX, PERCENTAGE, UnitOfTemperature
 
-from ..adaptive import helper_slug
 from ..catalogue.schema import BOUND_KEYS, Catalogue, LightingArea
 
 TRACKER = "tracker"
@@ -54,16 +53,8 @@ class Slot:
     def key(self) -> str:
         return "/".join(p for p in (self.kind, self.area, self.zone, self.name) if p)
 
-    @classmethod
-    def from_key(cls, key: str) -> Slot:
-        kind, *rest = key.split("/")
-        if kind in (WLED, SEASON):
-            return cls(kind, name=rest[0])
-        if kind == BOUND:
-            return cls(kind, rest[0], rest[1], rest[2])
-        if kind in (TRACKER, *KEEPS):
-            return cls(kind, rest[0], rest[1])
-        return cls(kind, rest[0])
+
+EXTERNAL_PRESET, PRESET_REQUESTS, EXACT_ACTIVE = (Slot(WLED, name=name) for name in WLED_TEXTS)
 
 
 def zone_slots(key: str, zone: str) -> list[Slot]:
@@ -77,77 +68,43 @@ def area_slots(key: str, area: LightingArea) -> list[Slot]:
     return out
 
 
+def legacy_ids(key: str, area: LightingArea) -> dict[Slot, str]:
+    """The helper that held each slot of an area before, from its `legacy` block."""
+    legacy = area.legacy
+    out = {Slot(kind, key): legacy[kind] for kind in (MOOD, SCENE, LUX_THRESHOLD, PRE_SLEEP) if kind in legacy}
+    for kind, name in ((TRACKER, "trackers"), (KEEP_ON, KEEP_ON), (KEEP_OFF, KEEP_OFF)):
+        out |= {Slot(kind, key, zone): entity for zone, entity in legacy.get(name, {}).items()}
+    for zone, bounds in legacy.get("bounds", {}).items():
+        out |= {Slot(BOUND, key, zone, name): entity for name, entity in bounds.items()}
+    return out
+
+
 @dataclass(slots=True)
 class Refs:
-    """Entity ids per slot for one catalogue.
+    """The slots of one catalogue and the ids that name them.
 
-    - `twin` is the legacy helper a slot mirrors, from the area's `legacy` block
-      or the pipeline and randomizer helpers.
-    - `alias` maps every id that names a slot, twins and template ids included.
+    - `alias` maps each slot's key, and the helper that held it before, onto
+      the slot.
+    - `legacy` is that helper per slot.
     - `zone_of` maps a HA area id onto its lighting area.
     """
 
-    twin: dict[Slot, str] = field(default_factory=dict)
     alias: dict[str, Slot] = field(default_factory=dict)
+    legacy: dict[Slot, str] = field(default_factory=dict)
     zone_of: dict[str, str] = field(default_factory=dict)
     slots: list[Slot] = field(default_factory=list)
 
     @classmethod
     def build(cls, catalogue: Catalogue) -> Refs:
         refs = cls()
-        defaults = catalogue.defaults
         for key, area in catalogue.areas.items():
             refs.slots += area_slots(key, area)
-            legacy = area.legacy
-            for zone in area.ha_areas:
-                refs.zone_of[zone] = key
-                if defaults.areas is not None:
-                    refs._alias(defaults.areas.tracker.format(slug=defaults.areas.tracker_slug_aliases.get(zone, zone)), Slot(TRACKER, key, zone))
-                if defaults.adaptive is not None:
-                    slug = helper_slug(defaults.adaptive, zone)
-                    for b in BOUND_KEYS:
-                        refs._alias(defaults.adaptive.area_helpers[b].format(slug=slug), Slot(BOUND, key, zone, b))
-                if defaults.sleep is not None:
-                    for kind in (MOOD, SCENE):
-                        refs._alias(defaults.sleep.helper(kind, zone), Slot(kind, key))
-                if defaults.area_state is not None and zone in defaults.area_state.areas:
-                    row = defaults.area_state.areas[zone]
-                    refs._alias(row["mood"], Slot(MOOD, key))
-                    refs._alias(row["scene"], Slot(SCENE, key))
-                    refs._alias(defaults.area_state.keep_on_pattern.format(slug=zone), Slot(KEEP_ON, key, zone))
-                for kind in (TRACKER, *KEEPS):
-                    if zone in legacy.get(f"{kind}s" if kind == TRACKER else kind, {}):
-                        refs._twin(legacy[f"{kind}s" if kind == TRACKER else kind][zone], Slot(kind, key, zone))
-                for b, entity in legacy.get("bounds", {}).get(zone, {}).items():
-                    refs._twin(entity, Slot(BOUND, key, zone, b))
-            for kind in (MOOD, SCENE, LUX_THRESHOLD, PRE_SLEEP):
-                if kind in legacy:
-                    refs._twin(legacy[kind], Slot(kind, key))
-        if defaults.pipeline is not None:
-            for name in WLED_TEXTS:
-                refs.slots.append(Slot(WLED, name=name))
-                refs._twin(defaults.pipeline.helpers[name], Slot(WLED, name=name))
-        toggles = defaults.area_state.randomizer["seasonal"] if defaults.area_state is not None else {}
-        for mood, record in catalogue.moods.items():
-            if record.seasonal:
-                refs.slots.append(Slot(SEASON, name=mood))
-                if mood in toggles:
-                    refs._twin(toggles[mood], Slot(SEASON, name=mood))
+            refs.legacy |= legacy_ids(key, area)
+            refs.zone_of |= dict.fromkeys(area.ha_areas, key)
+        refs.slots += [Slot(WLED, name=name) for name in WLED_TEXTS]
+        refs.slots += [Slot(SEASON, name=mood) for mood, record in catalogue.moods.items() if record.seasonal]
+        refs.alias = {entity: slot for slot, entity in refs.legacy.items()} | {slot.key: slot for slot in refs.slots}
         return refs
-
-    def _alias(self, entity_id: Any, slot: Slot) -> None:
-        if entity_id:
-            self.alias.setdefault(str(entity_id), slot)
-
-    def _twin(self, entity_id: str, slot: Slot) -> None:
-        self.twin[slot] = entity_id
-        self.alias[entity_id] = slot
 
     def slot(self, entity_id: Any) -> Slot | None:
         return self.alias.get(entity_id) if isinstance(entity_id, str) else None
-
-    def ref(self, slot: Slot) -> str:
-        """The helper id the `helpers` backend reads and writes for a slot, or ''."""
-        if slot in self.twin:
-            return self.twin[slot]
-        return next((e for e, s in self.alias.items() if s == slot), "")

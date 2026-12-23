@@ -2,6 +2,10 @@
   "domain": "scene_lighting",
   "name": "Scene Lighting",
   "after_dependencies": [
+    "input_boolean",
+    "input_number",
+    "input_select",
+    "input_text",
     "light"
   ],
   "codeowners": [
@@ -20,5 +24,5 @@
   "issue_tracker": "https://github.com/jincheng95/scene_lighting/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.12.0"
+  "version": "0.13.0"
 }

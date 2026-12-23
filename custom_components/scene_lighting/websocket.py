@@ -189,7 +189,7 @@ async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnect
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_rename(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Rename a scene in its record, moods, role keys, bounds rows and randomizer entry. Its photo moves with it.
+    """Rename a scene in its record, moods, playlists, role keys and bounds rows. Its photo moves with it.
 
     A scene that an area holds now, in its scene, a tracker or its pre-sleep
     memory, keeps its name. The photo moves first and moves back when the
@@ -286,42 +286,33 @@ def ws_areas_state(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
         row = inputs(hass, layer, key, list(area.ha_areas))
         for zone, shown in row["zones"].items():
             shown["keeps"] = {kind: layer.meta.get(Slot(kind, key, zone).key, {}) for kind in KEEPS}
-            shown["bounds"] = {b: layer.read(layer.id_for(Slot(BOUND, key, zone, b))) for b in BOUND_KEYS}
+            shown["bounds"] = {b: layer.get(Slot(BOUND, key, zone, b)) for b in BOUND_KEYS}
         areas[key] = row
     entities = {slot.key: entity_id for slot, entity_id in layer.entity_of.items()}
     connection.send_result(
         msg["id"],
         {
-            "backend": layer.backend,
             "areas": areas,
             "entities": entities,
             "slots": [_slot_row(layer, slot) for slot in layer.refs.slots],
-            "mirror_diff": layer.mirror_view(),
             "keep_expiry_minutes": layer.settings.keep_expiry_minutes,
         },
     )
 
 
 def _slot_row(layer: Any, slot: Slot) -> dict[str, Any]:
-    """One slot as the panel lists it: its value, who last wrote it, and the ids that name it."""
-    ref = layer.id_for(slot)
-    if layer.managed:
-        meta = layer.meta.get(slot.key, {})
-        value, changed, source = layer.get(slot), meta.get("changed"), meta.get("source")
-    else:
-        stamp = layer.changed_at(ref) if ref else None
-        value, changed, source = (layer.read(ref) if ref else None), (stamp.isoformat() if stamp else None), None
+    """One slot as the panel lists it: its value, who last wrote it, and the entity that shows it."""
+    meta = layer.meta.get(slot.key, {})
     return {
         "key": slot.key,
         "kind": slot.kind,
         "area": slot.area,
         "zone": slot.zone,
         "name": slot.name,
-        "value": value,
-        "changed": changed,
-        "source": source or None,
+        "value": layer.get(slot),
+        "changed": meta.get("changed"),
+        "source": meta.get("source") or None,
         "entity_id": layer.entity_of.get(slot),
-        "legacy": layer.refs.twin.get(slot),
     }
 
 
@@ -348,21 +339,16 @@ async def ws_areas_set(hass: HomeAssistant, connection: websocket_api.ActiveConn
         connection.send_error(msg["id"], ERR_INVALID, "Unknown area, zone or bound")
         return
     slot = Slot(msg["kind"], msg["area"], msg["zone"] if zoned else "", msg["name"])
-    ref = layer.id_for(slot)
-    if not ref:
-        connection.send_error(msg["id"], ERR_NOT_FOUND, f"{slot.key} has no helper under the helpers backend")
-        return
     try:
         value = _area_value(slot, msg["value"])
     except ValueError as err:
         connection.send_error(msg["id"], ERR_INVALID, str(err))
         return
-    run = Run(hass, connection.context(msg), store.catalogue)
     if slot.kind in KEEPS:
-        await layer.write_keep(run, slot, value == "on", source="panel")
+        layer.set_keep(slot, value == "on", source="panel")
     else:
-        await layer.write(run, ref, value, source="panel")
-    connection.send_result(msg["id"], {"key": slot.key, "value": layer.read(ref)})
+        layer.set(slot, value, source="panel")
+    connection.send_result(msg["id"], {"key": slot.key, "value": layer.get(slot)})
 
 
 def _area_value(slot: Slot, value: Any) -> Any:
@@ -413,12 +399,8 @@ async def ws_areas_season(hass: HomeAssistant, connection: websocket_api.ActiveC
     if slot not in layer.refs.slots:
         connection.send_error(msg["id"], ERR_INVALID, "Not a seasonal mood")
         return
-    ref = layer.id_for(slot)
-    if not ref:
-        connection.send_error(msg["id"], ERR_NOT_FOUND, f"{slot.key} has no helper under the helpers backend")
-        return
-    await layer.write(Run(hass, connection.context(msg), store.catalogue), ref, "on" if msg["on"] else "off", source="panel", domain="input_boolean")
-    connection.send_result(msg["id"], {"key": slot.key, "value": layer.read(ref)})
+    layer.set(slot, msg["on"], source="panel")
+    connection.send_result(msg["id"], {"key": slot.key, "value": layer.get(slot)})
 
 
 @websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/areas/suggest", probatio.Required("ha_areas"): [str]})
@@ -728,7 +710,7 @@ def ws_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
 
 
 def playlist_builtins(catalogue: Catalogue) -> dict[str, dict[str, Any]]:
-    """The randomizer's own modes written as playlists, for the panel to show and copy."""
+    """What each randomizer mode plays while no playlist claims it, for the panel to show and copy."""
     return {mode: {"title": BUILTIN_TITLES[mode], "record": p.to_dict()} for mode, p in builtin_playlists(catalogue).items()}
 
 
@@ -757,7 +739,7 @@ async def ws_playlists_simulate(hass: HomeAssistant, connection: websocket_api.A
         return
     when, live = dt_util.now(), None
     if "date" not in msg and "minute" not in msg:
-        if store.catalogue.defaults.area_state is not None:
+        if store.catalogue.defaults.sun_entity:
             live = moment_now(Run(hass, connection.context(msg), store.catalogue))
     else:
         minute = msg.get("minute", when.hour * 60 + when.minute)
@@ -857,7 +839,7 @@ def ws_images_preview(hass: HomeAssistant, connection: websocket_api.ActiveConne
     """Abstract art for a scene as SVG text: its mood's type, or each of `types`. `rgb` draws an unsaved palette."""
     if (store := _store(hass, connection, msg)) is None:
         return
-    plan = plan_for(store.catalogue, msg["scene"]) or ImagePlan(msg["scene"], DEFAULT_TYPE, (0.5, 0.5), ())
+    plan = plan_for(store.catalogue, msg["scene"]) or ImagePlan(msg["scene"], DEFAULT_TYPE, (0.5, 0.5), None, ())
     if msg.get("rgb"):
         plan = replace(plan, palette=tuple(tuple(c) for c in msg["rgb"]))
     connection.send_result(msg["id"], {"svg": {kind: art_svg(plan, NAMED[msg["size"]], kind) for kind in msg.get("types") or [plan.type]}})

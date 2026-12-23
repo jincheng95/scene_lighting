@@ -101,7 +101,6 @@ export class AreasView {
 
   render() {
     const lighting = this.catalogue.areas || {};
-    const differs = Object.keys(this.state.mirror_diff || {}).length;
     const zones = new Set(Object.values(lighting).flatMap((record) => record.ha_areas));
     const extras = this.groups.used().filter((id) => !zones.has(id));
     const { areas, floors = [] } = this.groups.lights;
@@ -114,7 +113,6 @@ export class AreasView {
       h(
         "div",
         { class: "card" },
-        differs ? h("div", { class: "banner warning" }, `${differs} value(s) differ from their house helper. The next helper change brings them back in step.`) : null,
         h(
           "div",
           { class: "row" },
@@ -207,7 +205,6 @@ export class AreasView {
         ),
         zones.map((zone) => this.zoneBlock(key, zone, live, many)),
         stateFold(this.folds, key, slotsOf(this.state.slots, key), {
-          diff: this.state.mirror_diff,
           zoneName: (zone) => (many ? this.zoneName(zone) : ""),
           open: (id) => this.ctx.entity(id),
         }),

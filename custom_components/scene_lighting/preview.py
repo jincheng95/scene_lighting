@@ -69,7 +69,7 @@ def _adaptive(
     overrides = {f"{k}_override": v for k, v in row.items()}
     read = lambda entity_id: states(hass, entity_id)  # noqa: E731
     try:
-        bounds = resolve_bounds(settings, area, overrides, lambda e: area_state.read(hass, e))
+        bounds = resolve_bounds(settings, overrides, area_state.bounds(hass, area))
     except ValueError as err:
         return {"error": str(err)}
     sun = sun_position(settings, read)

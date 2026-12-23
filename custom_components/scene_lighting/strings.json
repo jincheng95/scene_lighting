@@ -25,11 +25,11 @@
     "no_scenes": {
       "message": "No scenes for mood {mood}."
     },
-    "no_helper": {
-      "message": "No helper holds {slot} under the helpers backend. Add it to the area's legacy block, or switch the backend."
+    "needs_a_zone": {
+      "message": "{area} covers several Home Assistant areas. Name one of them."
     },
     "not_a_helper": {
-      "message": "{entity_id} is not a helper the state layer can write."
+      "message": "{entity_id} is not an entity the state layer can write."
     },
     "unknown_playlist": {
       "message": "No playlist named {playlist}"
@@ -93,7 +93,7 @@
       "fields": {
         "area_id": {
           "name": "Area id",
-          "description": "Area ID (used for per-area helper lookup, e.g. 'office', 'bedroom')"
+          "description": "Home Assistant area id, for example office. The area's own limits apply."
         },
         "lights": {
           "name": "Lights",
@@ -105,19 +105,19 @@
         },
         "bri_min_override": {
           "name": "Bri min override",
-          "description": "Override min brightness (1-100). If omitted, per-area helper → global."
+          "description": "Override min brightness (1-100). Without it the area's limit applies, then the house limit."
         },
         "bri_max_override": {
           "name": "Bri max override",
-          "description": "Override max brightness (1-100). If omitted, per-area helper → global."
+          "description": "Override max brightness (1-100). Without it the area's limit applies, then the house limit."
         },
         "k_min_override": {
           "name": "K min override",
-          "description": "Override min kelvin. If omitted, per-area helper → global."
+          "description": "Override min kelvin. Without it the area's limit applies, then the house limit."
         },
         "k_max_override": {
           "name": "K max override",
-          "description": "Override max kelvin. If omitted, per-area helper → global."
+          "description": "Override max kelvin. Without it the area's limit applies, then the house limit."
         },
         "bri_divisor": {
           "name": "Bri divisor",
@@ -209,7 +209,7 @@
         },
         "mood": {
           "name": "Mood",
-          "description": "Lighting mood. Omit (or '') along with preset to trigger RESUME (fast path — reads helper for current regime)."
+          "description": "Lighting mood. Omit (or '') along with preset to trigger RESUME (fast path — reads the area's current mood and scene)."
         },
         "preset": {
           "name": "Preset",
@@ -271,7 +271,11 @@
         },
         "tracker": {
           "name": "Tracker",
-          "description": "The area's active-lighting tracker"
+          "description": "The area's active lighting sensor"
+        },
+        "background": {
+          "name": "In the background",
+          "description": "Return at once and keep watching"
         },
         "wait_seconds": {
           "name": "Wait seconds",
@@ -309,7 +313,7 @@
         },
         "tracking_entity": {
           "name": "Tracking entity",
-          "description": "Area tracking input_text — loop registers ONLY if it still matches expected_tracking (zombie-loop race guard 2026-07-17)"
+          "description": "The area's active lighting sensor. The loop starts only while it still matches expected_tracking"
         },
         "expected_tracking": {
           "name": "Expected tracking",
@@ -319,7 +323,7 @@
     },
     "set_area_mood_scene": {
       "name": "Set area mood and scene",
-      "description": "Writes an area's mood and scene helpers with the options manager handshake. Replaces script.set_area_mood_scene.",
+      "description": "Sets an area's mood and scene. Replaces script.set_area_mood_scene.",
       "fields": {
         "area_name": {
           "name": "Area",
@@ -347,13 +351,17 @@
           "name": "Light",
           "description": "Light whose state sets the direction"
         },
+        "area_name": {
+          "name": "Area",
+          "description": "Home Assistant area whose overrides to flip. Not needed with the two switches"
+        },
         "keep_on_entity": {
           "name": "Keep on",
-          "description": "The area's keep_on boolean"
+          "description": "The area's keep on switch"
         },
         "keep_off_entity": {
           "name": "Keep off",
-          "description": "The area's keep_off boolean"
+          "description": "The area's keep off switch"
         },
         "direction": {
           "name": "Direction",

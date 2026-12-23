@@ -72,7 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SceneLightingConfigEntry
     entry.async_on_unload(async_setup_sleep_baseline(hass, loaded_store))
     entry.async_on_unload(async_setup_bare_turn_on(hass, loaded_store))
     entry.async_on_unload(async_setup_conformity(hass, lambda _: store))
-    if layer.managed:
+    if layer.catalogue.areas:
         layer.forwarded = True
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_register_panel(hass)

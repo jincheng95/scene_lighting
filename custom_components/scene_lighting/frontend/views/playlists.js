@@ -2,7 +2,7 @@
 // one side; on the other the picked playlist, with a preview of what it plays
 // at any hour and date, how it picks, and its moods and scenes.
 //
-// The randomizer's own two rules show as playlists that cannot be edited but
+// The two built-in mixes show as playlists that cannot be edited but
 // can be copied. The preview runs on the server with the engine a button
 // press uses, for the draft as it stands.
 
@@ -300,7 +300,7 @@ export class PlaylistsView {
         "div",
         { class: "card" },
         h("div", { class: "row spread" }, icon(this.draft.icon || FALLBACK_ICON), h("h2", { class: "grow" }, this.name), back),
-        h("p", { class: "muted" }, holder ? `${holder} plays in place of this built-in rule. The rule still plays when ${holder} has nothing that fits.` : "This is the randomizer's own rule. Copy it to change it."),
+        h("p", { class: "muted" }, holder ? `${holder} plays in place of this built-in mix. The mix still plays when ${holder} has nothing that fits.` : "This plays while no playlist stands in for it. Copy it to change it."),
         button("Copy to edit", () => this.start(this.draft, `${this.name} mix`), "primary"),
       );
     }

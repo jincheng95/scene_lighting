@@ -67,7 +67,6 @@ LIGHT, TURN_ON, TOGGLE = "light", "turn_on", "toggle"
 WRAPPED = (TURN_ON, TOGGLE)
 PARAMS = "params"
 TARGET_KEYS = frozenset({"entity_id", "area_id", "device_id", "floor_id", "label_id"})
-NO_PICK = ("", "unknown", "unavailable", "—")
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,16 +90,6 @@ def enabled(catalogue: Catalogue) -> bool:
 
 def in_lighting_area(catalogue: Catalogue, area: str) -> bool:
     return any(area in record.ha_areas for record in catalogue.areas.values())
-
-
-def picked(hass: HomeAssistant, catalogue: Catalogue, area: str) -> tuple[str, str] | None:
-    """The area's mood and scene, or None while either is unset."""
-    sleep = catalogue.defaults.sleep_or_default
-    mood_id, scene_id = sleep.helper("mood", area), sleep.helper("scene", area)
-    if not (mood_id and scene_id):
-        return None
-    mood, scene = area_state.read(hass, mood_id), area_state.read(hass, scene_id)
-    return None if mood in NO_PICK or scene in NO_PICK else (mood, scene)
 
 
 def on_wled_device(hass: HomeAssistant, light: str) -> bool:
@@ -175,7 +164,7 @@ def plans(hass: HomeAssistant, catalogue: Catalogue, lights: list[str]) -> dict[
         area = light_area(hass, light)
         if area is None or not in_lighting_area(catalogue, area) or in_flight(hass).get(area):
             continue
-        pick = picked(hass, catalogue, area)
+        pick = area_state.picked(hass, area)
         if pick is None:
             continue
         steps = expected(hass, catalogue, area, light, profile_from_hass(hass, light), *pick)

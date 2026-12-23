@@ -1,11 +1,10 @@
 """Keep-on and keep-off overrides per zone, and a season switch per seasonal mood.
 
 Turning one override on turns the other off, as the override toggle does.
-Under the `entities` backend the integration ends an override after its
-expiry and after the zone stays vacant.
+The integration ends an override after its expiry and after the zone stays
+vacant.
 
-A season switch says whether its mood is offered. Under `entities` the
-mood's window sets it; a flip by hand holds until the window next turns.
+A season switch says whether its mood is offered. The mood's window sets it; a flip by hand holds until the window next turns.
 """
 
 from __future__ import annotations
@@ -41,10 +40,10 @@ class KeepSwitch(AreaEntity, SwitchEntity):
         return {"expires_at": expires.isoformat() if expires else None, "source": meta.get("source") or None}
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self.layer.write_keep(self.run(), self.slot, True, source="switch")
+        self.layer.set_keep(self.slot, True, source="switch")
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.layer.write_keep(self.run(), self.slot, False, source="switch")
+        self.layer.set_keep(self.slot, False, source="switch")
 
 
 class SeasonSwitch(HouseEntity, SwitchEntity):
@@ -72,10 +71,10 @@ class SeasonSwitch(HouseEntity, SwitchEntity):
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self.layer.write_slot(self.run(), self.slot, ON, source="switch")
+        self.layer.set(self.slot, ON, source="switch")
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.layer.write_slot(self.run(), self.slot, OFF, source="switch")
+        self.layer.set(self.slot, OFF, source="switch")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddConfigEntryEntitiesCallback) -> None:

@@ -1,7 +1,4 @@
-"""Jobs the integration runs under the `entities` backend.
-
-Under `helpers` and `mirror` the house automations still run these jobs, and
-the layer mirrors what they write.
+"""Timers and listeners over area state.
 
 - A keep override ends `keep_expiry_minutes` after it was set, and when its
   zone has been vacant for the vacancy minutes. A zone is vacant when every
@@ -22,7 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.const import STATE_OFF
-from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_point_in_utc_time, async_track_state_change_event, async_track_time_change
 from homeassistant.util import dt as dt_util
 
@@ -35,7 +32,7 @@ UNSET = (*MISSING, "")
 
 
 class Jobs:
-    """Timers and listeners for one layer under the `entities` backend."""
+    """Timers and listeners for one layer."""
 
     def __init__(self, hass: HomeAssistant, layer: StateLayer) -> None:
         self.hass = hass

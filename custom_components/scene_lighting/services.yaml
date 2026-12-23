@@ -243,7 +243,10 @@ verify_area_lights_off:
       required: true
       selector:
         entity:
-          domain: input_text
+          domain: sensor
+    background:
+      selector:
+        boolean: {}
     wait_seconds:
       required: true
       selector:
@@ -322,16 +325,17 @@ toggle_light_with_override_booleans:
       selector:
         entity:
           domain: light
+    area_name:
+      selector:
+        text: {}
     keep_on_entity:
-      required: true
       selector:
         entity:
-          domain: input_boolean
+          domain: switch
     keep_off_entity:
-      required: true
       selector:
         entity:
-          domain: input_boolean
+          domain: switch
     direction:
       selector:
         select:

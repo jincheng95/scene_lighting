@@ -47,8 +47,8 @@ from .catalogue.schema import Catalogue
 from .const import DOMAIN, MOOD_ADAPTIVE
 from .decisions import decision_log, in_flight, last_paint, note_read, recording
 from .hassview import is_state
-from .labels import profile_from_hass
 from .sleep_baseline import light_area
+from .state import layer as area_state
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -217,13 +217,11 @@ class Conformity:
 
     def rotating(self, zone: str) -> bool:
         """A colour scene rotates this zone's colours on a timer."""
-        from .bare_turn_on import picked  # noqa: PLC0415
 
-        pipeline = self.catalogue.defaults.pipeline
-        helper = pipeline.helpers.get("dynamic_scenes") if pipeline is not None else None
+        helper = self.catalogue.defaults.pipeline_or_default.helpers.get("dynamic_scenes")
         if not helper or not is_state(self.hass, helper, STATE_ON):
             return False
-        pick = picked(self.hass, self.catalogue, zone)
+        pick = area_state.picked(self.hass, zone)
         return pick is not None and pick[0] != MOOD_ADAPTIVE
 
     @callback

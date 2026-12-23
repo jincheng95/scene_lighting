@@ -44,6 +44,7 @@ from .hassview import area_entities, device_entities, device_id, expand, expande
 from .labels import LIGHT_NO_ADAPTIVE, WLED_MASTER, WLED_ROLE_LABELS
 from .resolvers import resolve_wled_scene_effect
 from .state import layer as area_state
+from .state.slots import EXACT_ACTIVE, EXTERNAL_PRESET
 from .steps import Run
 
 SOLID = "Solid"
@@ -143,9 +144,9 @@ def release_needed(hass: HomeAssistant, select: str, live_at_start: bool, stale_
 # --- Preset sync (rule 11) -------------------------------------------------------
 
 
-def external_change(hass: HomeAssistant, stamp_helper: str, area: Any, mood: Any, preset: Any, now: float) -> bool:
+def external_change(hass: HomeAssistant, area: Any, mood: Any, preset: Any, now: float) -> bool:
     """The sync automation stamped this area, mood and scene within the window."""
-    parts = area_state.read(hass, stamp_helper).split("|")
+    parts = area_state.get(hass, EXTERNAL_PRESET).split("|")
     return (
         len(parts) == 3
         and parts[0] == area
@@ -160,9 +161,9 @@ def ledger_with_request(previous: str, name: Any, now: float) -> str:
     return ";".join(([f"{jinja_str(name)}|{int(now)}"] + entries)[:REQUEST_LEDGER_SIZE])
 
 
-def exact_active(hass: HomeAssistant, helper: str) -> list[str]:
+def exact_active(hass: HomeAssistant) -> list[str]:
     """Lights marked as showing their exact device preset."""
-    return [x for x in area_state.read(hass, helper).split(",") if x not in UNSET_TEXT]
+    return [x for x in area_state.get(hass, EXACT_ACTIVE).split(",") if x not in UNSET_TEXT]
 
 
 def with_exact_active(active: list[str], light: str) -> str:
@@ -189,10 +190,9 @@ def exact_hits(hass: HomeAssistant, lights: list[str], mood: Any, preset: Any) -
 async def exact_preset_release(run: Run, lights: list[str]) -> None:
     """`script.wled_exact_preset_release`: back to Solid, then clear the active mark."""
     hass = run.hass
-    helper = run.helper("exact_preset_active")
     for light in lights:
         select = preset_select_of(hass, light)
-        active = exact_active(hass, helper)
+        active = exact_active(hass)
         options = state_attr(hass, select, "options") or []
         shown = states(hass, select)
         effect = state_attr(hass, light, "effect")
@@ -206,7 +206,7 @@ async def exact_preset_release(run: Run, lights: list[str]) -> None:
         if need:
             await run.call("select", "select_option", {"option": SOLID}, entities=select, coe=True)
         if light in active:
-            await area_state.write(run, helper, ",".join(a for a in active if a != light), coe=True)
+            area_state.set_slot(hass, EXACT_ACTIVE, ",".join(a for a in active if a != light))
 
 
 # --- Effects layer ---------------------------------------------------------------

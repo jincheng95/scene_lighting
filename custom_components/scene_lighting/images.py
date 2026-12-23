@@ -37,6 +37,7 @@ from .const import MOOD_ADAPTIVE
 # banner; `full` is the whole photo scaled to fit FULL_EDGE, for the focal picker.
 
 SIZES: dict[str, tuple[int, int]] = {"thumb": (524, 348), "hero": (1600, 900)}
+THUMB = "thumb"
 FULL = "full"
 FULL_EDGE = 1600
 
@@ -78,16 +79,21 @@ class ImageRejected(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Size:
-    """One served size. `fit` keeps the whole photo inside the box; otherwise the photo is cropped to fill it."""
+    """One served size.
+
+    `fit` keeps the whole photo inside the box; otherwise the photo is cropped
+    to fill it. `close` crops to the scene's thumbnail frame.
+    """
 
     label: str
     width: int
     height: int
     fit: bool = False
+    close: bool = False
 
 
 NAMED: dict[str, Size] = {
-    **{name: Size(name, *wh) for name, wh in SIZES.items()},
+    **{name: Size(name, *wh, close=name == THUMB) for name, wh in SIZES.items()},
     FULL: Size(FULL, FULL_EDGE, FULL_EDGE, fit=True),
 }
 SIZE_NAMES = tuple(NAMED)
@@ -124,7 +130,8 @@ def _edge(text: str, name: str) -> int:
 def parse_request(named: str, query: Mapping[str, str]) -> ImageRequest:
     """A URL's size name and query as a request. Raises ValueError with the reason for a bad value.
 
-    `size` takes a name or `WxH`. `width` or `height` alone keeps the shape of
+    `size` takes a name or `WxH`. A custom size asked of `thumb` keeps the
+    thumbnail's closer frame. `width` or `height` alone keeps the shape of
     the named size; with `full` it keeps the photo's own shape. Any other
     query field, such as `v`, is ignored.
     """
@@ -155,7 +162,7 @@ def parse_request(named: str, query: Mapping[str, str]) -> ImageRequest:
             height = height or min(MAX_EDGE, max(MIN_EDGE, round(width * size.height / size.width)))
             if max(width, height) > MAX_ASPECT * min(width, height):
                 raise ValueError(f"one side can be at most {MAX_ASPECT} times the other")
-            size = Size(f"{width}x{height}", width, height)
+            size = Size(f"{'close' if size.close else ''}{width}x{height}", width, height, close=size.close)
     return ImageRequest(size, variant, kind)
 
 
@@ -169,6 +176,7 @@ class ImagePlan:
     name: str
     type: str
     focal: tuple[float, float]
+    thumb: tuple[float, float, float] | None
     palette: tuple[tuple[int, int, int], ...]
 
 
@@ -178,11 +186,11 @@ def known_scenes(catalogue: Catalogue) -> list[str]:
 
 
 def kelvin_bounds(catalogue: Catalogue, name: str) -> tuple[int, int]:
-    """A scene's Kelvin range: its bounds row, else the adaptive fallback, else the art default."""
+    """A scene's Kelvin range: its bounds row, else the house limits, else the art default."""
     lo, hi = DEFAULT_KELVIN
     if catalogue.defaults.adaptive is not None:
-        lo = catalogue.defaults.adaptive.fallback["min_kelvin"] or lo
-        hi = catalogue.defaults.adaptive.fallback["max_kelvin"] or hi
+        lo = catalogue.defaults.adaptive.limits["min_kelvin"] or lo
+        hi = catalogue.defaults.adaptive.limits["max_kelvin"] or hi
     row = catalogue.defaults.areas.preset_bounds.get(name) if catalogue.defaults.areas is not None else None
     if row:
         lo, hi = row["k_min"] or lo, row["k_max"] or hi
@@ -205,11 +213,13 @@ def plan_for(catalogue: Catalogue, name: str) -> ImagePlan | None:
     scene = catalogue.scenes.get(name)
     if scene is None and name not in computed_scenes(catalogue):
         return None
+    image = scene.image if scene is not None else ImageSetting()
     palette = (scene.rgb if scene is not None else []) or kelvin_palette(*kelvin_bounds(catalogue, name))
     return ImagePlan(
         name=name,
         type=mood_type(catalogue, name),
-        focal=(scene.image if scene is not None else ImageSetting()).focal,
+        focal=image.focal,
+        thumb=image.thumb,
         palette=tuple(tuple(c) for c in palette),  # type: ignore[misc]
     )
 
@@ -220,7 +230,7 @@ def _hash(parts: list[object]) -> str:
 
 def photo_revision(plan: ImagePlan, stamp: str) -> str:
     """A short hash of what a served photo depends on. `stamp` identifies the stored file."""
-    return _hash([PHOTO, stamp, list(plan.focal)])
+    return _hash([PHOTO, stamp, list(plan.focal), plan.thumb])
 
 
 def art_revision(plan: ImagePlan, kind: str = "") -> str:
@@ -229,7 +239,7 @@ def art_revision(plan: ImagePlan, kind: str = "") -> str:
 
 def revision(plan: ImagePlan, stamp: str | None) -> str:
     """The scene's image revision, for `?v=`. It covers both variants, because one URL parameter serves any of them."""
-    return _hash([stamp, list(plan.focal), art_revision(plan)])
+    return _hash([stamp, list(plan.focal), plan.thumb, art_revision(plan)])
 
 
 def art_svg(plan: ImagePlan, size: Size, kind: str = "") -> str:
@@ -390,7 +400,17 @@ def cover_box(src_w: int, src_h: int, dst_w: int, dst_h: int, focal: tuple[float
     return left, top, left + crop_w, top + crop_h
 
 
-def render_photo(src: Path, size: Size, focal: tuple[float, float]) -> bytes:
+def close_box(src_w: int, src_h: int, dst_w: int, dst_h: int, frame: tuple[float, float, float]) -> tuple[float, float, float, float]:
+    """The source crop of a thumbnail frame: the widest crop at dst's aspect, divided by the zoom and kept inside the photo."""
+    x, y, zoom = frame
+    scale = max(dst_w / src_w, dst_h / src_h) * zoom
+    crop_w, crop_h = min(src_w, dst_w / scale), min(src_h, dst_h / scale)
+    left = min(max(x * src_w - crop_w / 2, 0), src_w - crop_w)
+    top = min(max(y * src_h - crop_h / 2, 0), src_h - crop_h)
+    return left, top, left + crop_w, top + crop_h
+
+
+def render_photo(src: Path, size: Size, focal: tuple[float, float], thumb: tuple[float, float, float] | None = None) -> bytes:
     """A stored photo at one served size, as WebP."""
     from PIL import Image  # noqa: PLC0415
 
@@ -401,9 +421,10 @@ def render_photo(src: Path, size: Size, focal: tuple[float, float]) -> bytes:
             out = img.copy()
             out.thumbnail((dst_w, dst_h), Image.Resampling.LANCZOS)
         else:
-            scale = max(dst_w / img.width, dst_h / img.height)
+            frame = thumb if size.close else None
+            scale = max(dst_w / img.width, dst_h / img.height) * (frame[2] if frame else 1)
             img.draft(None, (int(img.width * scale) + 1, int(img.height * scale) + 1))
-            box = cover_box(img.width, img.height, dst_w, dst_h, focal)
+            box = close_box(img.width, img.height, dst_w, dst_h, frame) if frame else cover_box(img.width, img.height, dst_w, dst_h, focal)
             out = img.resize((dst_w, dst_h), Image.Resampling.LANCZOS, box=box)
     if out.mode not in ("RGB", "RGBA"):
         out = out.convert("RGBA" if "A" in out.mode else "RGB")
@@ -416,12 +437,12 @@ def render_photo(src: Path, size: Size, focal: tuple[float, float]) -> bytes:
 
 
 Served = tuple[bytes, str, str]
-_CUSTOM = re.compile(r"-(?:fit)?\d+x\d+-[0-9a-f]+\.webp$")
+_CUSTOM = re.compile(r"-(?:fit|close)?\d+x\d+-[0-9a-f]+\.webp$")
 
 
 def _framed(plan: ImagePlan, aside: bool) -> ImagePlan:
-    """The scene's focal point belongs to its photo, so a preset set aside is cropped at its middle."""
-    return replace(plan, focal=ImageSetting().focal) if aside else plan
+    """The scene's crop belongs to its photo, so a preset set aside is cropped at its middle."""
+    return replace(plan, focal=ImageSetting().focal, thumb=None) if aside else plan
 
 
 def _derived(root: Path, plan: ImagePlan, src: Path, size: Size, aside: bool) -> tuple[Path, str, str]:
@@ -461,7 +482,7 @@ def render_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
             return _art(plan, want)
         framed = _framed(plan, aside)
         cached, rev, earlier = _derived(root, framed, src, want.size, aside)
-        data = render_photo(src, want.size, framed.focal)
+        data = render_photo(src, want.size, framed.focal, framed.thumb)
         for old in (root / CACHE).glob(earlier):
             if old != cached:
                 old.unlink(missing_ok=True)

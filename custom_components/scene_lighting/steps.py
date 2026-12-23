@@ -7,9 +7,9 @@ were written in.
 - `call` is a service action. Targets become an entity id list, as a script
   target does. `coe` is `continue_on_error`, with the script engine's rule:
   configuration errors still stop the run, anything else is logged.
-- `step` hands a pipeline step to its route and waits, as a
-  `script.<name>` action does. `step_async` starts it without waiting, as
-  `script.turn_on` does.
+- `step` runs another of the integration's services and waits for it.
+  `step_async` starts one without waiting. Both go through the service
+  registry, so each step files its own decision.
 - `delay` is a script delay on the event loop clock.
 """
 
@@ -30,7 +30,7 @@ from homeassistant.helpers.script import CONFIGURATION_ERRORS
 
 from . import calls
 from .catalogue.schema import AreaSettings, Catalogue, PipelineSettings
-from .const import DOMAIN
+from .const import DOMAIN, PORTED_SERVICES
 from .tasks import spawn
 
 _LOGGER = logging.getLogger(__package__)
@@ -50,10 +50,11 @@ class Run:
 
     @property
     def pipeline(self) -> PipelineSettings:
-        return required(self.catalogue.defaults.pipeline, "pipeline")
+        return self.catalogue.defaults.pipeline_or_default
 
     def helper(self, name: str) -> str:
-        return self.pipeline.helpers[name]
+        """A house switch or number the pipeline names, or ''."""
+        return self.pipeline.helpers.get(name, "")
 
     def target(self, entities: Any) -> dict[str, Any]:
         """A script target: an entity id list, lowercased and checked."""
@@ -75,18 +76,20 @@ class Run:
         await guard(action(), coe)
 
     async def step(self, name: str, data: dict[str, Any], *, coe: bool = False) -> None:
-        """Hand a pipeline step to its route and wait for it."""
-        domain, service = self.pipeline.scripts[name].split(".", 1)
-        await self.call(domain, service, data, coe=coe)
+        """Run a step and wait for it."""
+        await self.call(DOMAIN, PORTED_SERVICES[name], data, coe=coe)
 
-    async def step_async(self, name: str, variables: dict[str, Any]) -> None:
-        """Start a pipeline step without waiting for it."""
-        route = self.pipeline.scripts[name]
-        domain, service = route.split(".", 1)
-        if domain == "script":
-            await self.call("script", "turn_on", {"variables": variables}, entities=route)
-            return
-        spawn(self.hass, calls.async_call(self.hass, domain, service, variables, parent=self.parent), route)
+    def step_async(self, name: str, data: dict[str, Any]) -> None:
+        """Start a step without waiting for it."""
+        service = PORTED_SERVICES[name]
+
+        async def action() -> None:
+            try:
+                await calls.async_call(self.hass, DOMAIN, service, data, parent=self.parent)
+            except Exception as err:
+                _LOGGER.error("Background step %s failed for %s: %s", service, data.get("area_name") or data.get("area_label") or "no named area", err)
+
+        spawn(self.hass, action(), service)
 
     async def delay(self, seconds: float) -> None:
         await asyncio.sleep(seconds)

@@ -31,6 +31,7 @@ export function validateScene(name, record) {
   if (typeof record.sp_preset_id !== "string") errors.push({ path: `${at}.sp_preset_id`, message: "expected text" });
   intIn(errors, `${at}.bri`, record.bri, 0, 255);
   intIn(errors, `${at}.warm`, record.warm, 0, 100);
+  if (record.level !== undefined && record.level !== null) intIn(errors, `${at}.level`, record.level, 0, 100);
   (record.lights || []).forEach((xy, i) => {
     for (const axis of ["x", "y"]) {
       const v = xy?.[axis];
@@ -198,6 +199,7 @@ export function normaliseScene(record) {
   };
   if (record.dominant && record.dominant.length) out.dominant = [...record.dominant];
   if (record.effects && Object.keys(record.effects).length) out.effects = { ...record.effects };
+  if (record.level !== undefined && record.level !== null) out.level = record.level;
   if (sceneSource(record) !== DEFAULT_SOURCE) out.source = record.source;
   const image = normaliseImage(record.image);
   if (Object.keys(image).length) out.image = image;

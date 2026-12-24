@@ -10,7 +10,7 @@ same exposure as `/local/`. The scene name is a catalogue key; it never
 reaches the file system.
 
 The GET reads files the upload, the folder import, a rename or a crop edit
-made already. A derived file that is missing renders once: requests for the
+made already, and those of the sizes `ready_sizes` learned. A derived file that is missing renders once: requests for the
 same file share one render, and one render runs at a time. Without Pillow a
 photo answers 503; abstract art still serves.
 """
@@ -29,10 +29,12 @@ from homeassistant.core import HomeAssistant, callback
 from .catalogue import CatalogueStore
 from .const import DOMAIN
 from .images import DEFAULT_SIZE, MAX_UPLOAD_BYTES, SIZE_NAMES, ImagePlan, ImageRejected, ImageRequest, Served, parse_request, plan_for, read_image, render_image, render_sizes, save_photo
+from .ready_sizes import ready_sizes
 from .tasks import spawn
 
 IMAGE_URL = f"/api/{DOMAIN}/image"
 CHUNK = 64 * 1024
+PHOTO_TYPE = "image/webp"
 MAX_NAME = 512
 
 # A request with `?v=` names one revision, so the browser may keep it.
@@ -93,7 +95,8 @@ class Renders:
 
     async def _render(self, hass: HomeAssistant, root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
         async with self.gate:
-            return await hass.async_add_executor_job(render_image, root, plan, want)
+            ready = ready_sizes(hass)
+            return await hass.async_add_executor_job(render_image, root, plan, want, ready.labels if ready else ())
 
 
 def renders(hass: HomeAssistant) -> Renders:
@@ -112,10 +115,12 @@ async def async_serve(hass: HomeAssistant, plan: ImagePlan, want: ImageRequest) 
 
 @callback
 def prerender(hass: HomeAssistant, store: CatalogueStore, name: str) -> None:
-    """Make a scene's derived sizes in the background, after its crop or name changed."""
+    """Make a scene's derived sizes in the background, after its photo, crop or name changed."""
     plan = plan_for(store.catalogue, name)
     if plan is not None:
         spawn(hass, _prerender(hass, plan), f"prerender {name}")
+    if (ready := ready_sizes(hass)) is not None:
+        ready.fill()
 
 
 async def _prerender(hass: HomeAssistant, plan: ImagePlan) -> None:
@@ -141,6 +146,8 @@ async def _respond(request: web.Request, size: str, scene: str) -> web.StreamRes
         return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, text=NO_PILLOW)
     except TooBusy:
         return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, headers={"Retry-After": "5"})
+    if content_type == PHOTO_TYPE and (ready := ready_sizes(hass)) is not None:
+        ready.note(scene, want)
     etag = f'"{rev}-{want.size.label}"'
     headers = {"ETag": etag, "Cache-Control": CACHE_VERSIONED if "v" in request.query else CACHE_PLAIN, "X-Content-Type-Options": "nosniff"}
     if etag in request.headers.get("If-None-Match", ""):
@@ -242,4 +249,5 @@ class SceneImageUploadView(HomeAssistantView):
             return self.json_message(str(err), REJECT_STATUS[err.code], err.code)
         except ImportError:
             return self.json_message(NO_PILLOW, HTTPStatus.SERVICE_UNAVAILABLE, "no_pillow")
+        prerender(hass, store, scene)
         return self.json({"scene": scene, "photo": True, "revision": rev})

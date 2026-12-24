@@ -18,9 +18,10 @@ from .bare_turn_on import async_setup_bare_turn_on
 from .catalogue import CatalogueError, CatalogueStore
 from .conformity import async_setup_conformity, async_setup_conformity_service
 from .const import DOMAIN, PLATFORMS
-from .image_http import async_setup_image_views
+from .image_http import async_setup_image_views, image_root
 from .painters import async_setup_painters
 from .panel import async_register_panel, async_unregister_panel
+from .ready_sizes import async_remove_ready_sizes, async_setup_ready_sizes, async_stop_ready_sizes
 from .resend import async_setup_resend
 from .services import async_setup_services, loaded_store
 from .sleep_baseline import async_setup_sleep_baseline
@@ -74,6 +75,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SceneLightingConfigEntry
     entry.async_on_unload(async_setup_bare_turn_on(hass, loaded_store))
     entry.async_on_unload(async_setup_conformity(hass, lambda _: store))
     entry.async_on_unload(async_setup_resend(hass))
+    entry.async_on_unload(await async_setup_ready_sizes(hass, store, image_root(hass)))
     if layer.catalogue.areas:
         layer.forwarded = True
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -95,10 +97,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: SceneLightingConfigEntr
     if layer is not None and layer.forwarded and not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
     async_unregister_panel(hass)
+    await async_stop_ready_sizes(hass)
     await async_cancel_all(hass)
     return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: SceneLightingConfigEntry) -> None:
-    """Delete the stored catalogue with the entry."""
+    """Delete the stored catalogue and the learned image sizes with the entry."""
     await CatalogueStore(hass).async_remove()
+    await async_remove_ready_sizes(hass)

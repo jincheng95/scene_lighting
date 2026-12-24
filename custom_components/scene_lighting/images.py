@@ -17,7 +17,8 @@ so two writers never share one.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
+import contextlib
 from dataclasses import dataclass, replace
 import hashlib
 from io import BytesIO
@@ -63,7 +64,10 @@ CUSTOM_BYTES = 100 * 1024 * 1024
 FOLDER_EXTS = {".jpg": 0, ".jpeg": 0, ".png": 0, ".webp": 1}
 THUMB_FOLDER = "thumbnail"
 
-RENDER_LOCK = threading.Lock()
+# Every change to a scene's files holds this, so a render never outlives the photo
+# it came from. Reentrant, because a rename deletes and an import renders.
+
+RENDER_LOCK = threading.RLock()
 
 
 class ImageRejected(ValueError):
@@ -328,29 +332,32 @@ def _drop(root: Path, name: str, folder: str) -> bool:
 
 def delete_photo(root: Path, name: str) -> bool:
     """Remove a scene's photo, its preset and its derived files. True when there was one."""
-    found = [_drop(root, name, folder) for folder in (ORIGINALS, PRESETS)]
-    clear_cache(root, name)
+    with RENDER_LOCK:
+        found = [_drop(root, name, folder) for folder in (ORIGINALS, PRESETS)]
+        clear_cache(root, name)
     return any(found)
 
 
 def remove_photo(root: Path, name: str) -> bool:
     """Take a scene's photo away. The photo it replaced, if any, takes its place again. True when there was one."""
-    found = _drop(root, name, ORIGINALS)
-    if (preset := find_photo(root, name, PRESETS)) is not None:
-        os.replace(preset, root / ORIGINALS / preset.name)
-    clear_cache(root, name)
+    with RENDER_LOCK:
+        found = _drop(root, name, ORIGINALS)
+        if (preset := find_photo(root, name, PRESETS)) is not None:
+            os.replace(preset, root / ORIGINALS / preset.name)
+        clear_cache(root, name)
     return found
 
 
 def rename_photo(root: Path, old: str, new: str) -> bool:
     """Move a scene's photo and preset to a new name. True when there was one."""
-    files = [path for folder in (ORIGINALS, PRESETS) if (path := find_photo(root, old, folder)) is not None]
-    clear_cache(root, old)
-    if not files:
-        return False
-    delete_photo(root, new)
-    for src in files:
-        os.replace(src, src.with_name(f"{file_stem(new)}{src.suffix}"))
+    with RENDER_LOCK:
+        files = [path for folder in (ORIGINALS, PRESETS) if (path := find_photo(root, old, folder)) is not None]
+        clear_cache(root, old)
+        if not files:
+            return False
+        delete_photo(root, new)
+        for src in files:
+            os.replace(src, src.with_name(f"{file_stem(new)}{src.suffix}"))
     return True
 
 
@@ -437,7 +444,7 @@ def render_photo(src: Path, size: Size, focal: tuple[float, float], thumb: tuple
 
 
 Served = tuple[bytes, str, str]
-_CUSTOM = re.compile(r"-(?:fit|close)?\d+x\d+-[0-9a-f]+\.webp$")
+_CUSTOM = re.compile(r"(-preset)?-((?:fit|close)?\d+x\d+)-[0-9a-f]+\.webp$")
 
 
 def _framed(plan: ImagePlan, aside: bool) -> ImagePlan:
@@ -472,8 +479,11 @@ def read_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served | None
         return None
 
 
-def render_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
-    """Make one derived photo, unless another render made it first. One render runs at a time."""
+def render_image(root: Path, plan: ImagePlan, want: ImageRequest, keep: Container[str] = ()) -> Served:
+    """Make one derived photo, unless another render made it first. One render runs at a time.
+
+    `keep` holds the labels of the ready sizes, whose files the custom limits leave alone.
+    """
     with RENDER_LOCK:
         if (ready := read_image(root, plan, want)) is not None:
             return ready
@@ -488,19 +498,42 @@ def render_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
                 old.unlink(missing_ok=True)
         _write(cached, data)
         if want.size.label not in NAMED:
-            _trim_custom(root)
+            _trim_custom(root, keep)
         return data, "image/webp", rev
 
 
-def _trim_custom(root: Path) -> None:
-    """Drop the oldest files of custom sizes past the limits. The newest always stays."""
+def _trim_custom(root: Path, keep: Container[str]) -> None:
+    """Drop the oldest files of custom sizes past the limits. The newest always stays, and so does every ready size."""
+
+    def counts(name: str) -> bool:
+        found = _CUSTOM.search(name)
+        return found is not None and (found[1] is not None or found[2] not in keep)
+
     with os.scandir(root / CACHE) as entries:
-        files = sorted(((e.stat().st_mtime_ns, e.stat().st_size, e.path) for e in entries if _CUSTOM.search(e.name)), reverse=True)
+        files = sorted(((e.stat().st_mtime_ns, e.stat().st_size, e.path) for e in entries if counts(e.name)), reverse=True)
     total = 0
     for i, (_, size, path) in enumerate(files):
         total += size
         if i and (i >= CUSTOM_LIMIT or total > CUSTOM_BYTES):
             Path(path).unlink(missing_ok=True)
+
+
+def purge_custom(root: Path, keep: Container[str], gone: Container[str], oldest: float) -> int:
+    """Delete the files of the sizes in `gone`, and any custom file written before `oldest` that `keep` does not cover. Returns how many."""
+    folder = root / CACHE
+    if not folder.is_dir():
+        return 0
+    dropped = 0
+    with RENDER_LOCK, os.scandir(folder) as entries:
+        for entry in entries:
+            found = _CUSTOM.search(entry.name)
+            if found is None or (found[1] is None and found[2] in keep):
+                continue
+            with contextlib.suppress(FileNotFoundError):
+                if found[2] in gone or entry.stat().st_mtime < oldest:
+                    os.unlink(entry.path)
+                    dropped += 1
+    return dropped
 
 
 def load_image(root: Path, plan: ImagePlan, want: ImageRequest) -> Served:
@@ -515,6 +548,12 @@ def render_sizes(root: Path, plan: ImagePlan) -> None:
             render_image(root, plan, ImageRequest(size))
 
 
+def missing_sizes(root: Path, plan: ImagePlan, sizes: Iterable[Size]) -> list[Size]:
+    """The sizes of a scene's photo that are not on disk yet. None for a scene without a photo."""
+    src = find_photo(root, plan.name)
+    return [] if src is None else [size for size in sizes if not _derived(root, plan, src, size, False)[0].is_file()]
+
+
 def save_photo(root: Path, plan: ImagePlan, data: bytes) -> str:
     """Validate, clean and store an upload as the scene's photo, then make its sizes. Returns the new revision.
 
@@ -527,13 +566,14 @@ def save_photo(root: Path, plan: ImagePlan, data: bytes) -> str:
 
     fresh = path.with_name(f"{path.name}.new")
     _write(fresh, clean)
-    first = find_photo(root, plan.name)
-    if first is not None and find_photo(root, plan.name, PRESETS) is None:
-        (root / PRESETS).mkdir(parents=True, exist_ok=True)
-        os.replace(first, root / PRESETS / first.name)
-    _drop(root, plan.name, ORIGINALS)
-    clear_cache(root, plan.name)
-    os.replace(fresh, path)
+    with RENDER_LOCK:
+        first = find_photo(root, plan.name)
+        if first is not None and find_photo(root, plan.name, PRESETS) is None:
+            (root / PRESETS).mkdir(parents=True, exist_ok=True)
+            os.replace(first, root / PRESETS / first.name)
+        _drop(root, plan.name, ORIGINALS)
+        clear_cache(root, plan.name)
+        os.replace(fresh, path)
     render_sizes(root, plan)
     return revision(plan, photo_stamp(path))
 

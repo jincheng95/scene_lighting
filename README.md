@@ -129,3 +129,11 @@ The integration tracks, per zone, which lights still look as the last paint left
 - A zone that already has a lit device is left alone for `on`, and a zone with none is left alone for `off`.
 - The response lists `on`, `off` or `unchanged` per zone.
 - `scene_lighting.apply_area_lighting` remains the direct painter call. It sets no keep switch, so the controller's next presence change can undo it.
+
+## Scene image sizes
+
+A dashboard loads a scene's picture from `/api/scene_lighting/image/<size>/<scene>`, where the size is `thumb`, `hero` or `full`. The query picks any other size, as in `?width=800` or `?width=800&height=400`.
+
+- Once a size was asked for five scenes, the integration renders it for every scene in the background
+- A daily check drops a size nobody asked for in 30 days and deletes its files
+- The learned sizes share a budget of 16 million pixels per scene. A size that does not fit renders on its first request

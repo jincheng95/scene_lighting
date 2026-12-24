@@ -9,6 +9,7 @@ touches and opens collapsed.
 Controls:
 
 - `switch`, `number`, `text`: one value
+- `limits`: a brightness or colour temperature pair on one slider; `kind` says which, `low` and `high` name its keys
 - `select`: one of `options` [{value, title}]
 - `entity`: one entity id, picked from the `domain` list when one is given
 - `template`: an entity id with a placeholder
@@ -49,22 +50,7 @@ def _section(title: str, fields: list[dict[str, Any]], *, help_text: str = "", a
 ADVANCED = "Advanced wiring"
 ADVANCED_HELP = "Entity names that connect the integration to the house. Change them only when you rename one."
 
-_BOUND_LABELS = {
-    "min_brightness": ("Lowest brightness", "%"),
-    "max_brightness": ("Highest brightness", "%"),
-    "min_kelvin": ("Warmest colour temperature", "K"),
-    "max_kelvin": ("Coolest colour temperature", "K"),
-}
-
-
-def _bound_fields(prefix: str, control: str, help_text: str, **extra: Any) -> list[dict[str, Any]]:
-    out = []
-    for key, (label, unit) in _BOUND_LABELS.items():
-        field = _f(f"{prefix}.{key}", control, label, help_text, **extra)
-        if control == "number":
-            field["unit"] = unit
-        out.append(field)
-    return out
+_LIMIT_HELP = "Adaptive stays within this wherever an area has no limit of its own."
 
 
 DEFAULTS_HELP: dict[str, dict[str, Any]] = {
@@ -98,7 +84,10 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
             ),
             _section(
                 "House limits",
-                _bound_fields("limits", "number", "Adaptive stays within this wherever an area has no limit of its own.", min=0, max=10000, step=1),
+                [
+                    _f("limits", "limits", "Brightness", _LIMIT_HELP, kind="brightness", low="min_brightness", high="max_brightness"),
+                    _f("limits", "limits", "Colour temperature", _LIMIT_HELP, kind="kelvin", low="min_kelvin", high="max_kelvin"),
+                ],
                 help_text="Set an area's own limits in the Areas tab.",
             ),
         ],
@@ -116,7 +105,7 @@ DEFAULTS_HELP: dict[str, dict[str, Any]] = {
                         "preset_bounds",
                         "bounds",
                         "Every area",
-                        "Brightness in percent and colour temperature in Kelvin for each Adaptive scene. 0 leaves that limit to the area, or to the house-wide limit where the area has none. A scene with no row paints within those too.",
+                        "Brightness in percent and colour temperature in Kelvin for each Adaptive scene. A cleared end leaves that limit to the area, or to the house-wide limit where the area has none. A scene with no row paints within those too.",
                     ),
                     _f("area_preset_bounds", "area_bounds", "One area only", "Rows for one area, which replace the row above for that area and scene."),
                 ],

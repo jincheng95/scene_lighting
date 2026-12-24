@@ -286,6 +286,8 @@ button.chip.pick[aria-pressed="true"] { background: var(--sl-wash-primary); bord
 .light-group > .row > .name { font-weight: var(--ha-font-weight-medium); }
 .light-group p { margin: var(--ha-space-1) 0 var(--ha-space-2); }
 .pick-list { max-height: calc(var(--ha-space-10) * 8); overflow: auto; margin: var(--ha-space-2) 0; border: 1px solid var(--divider-color); border-radius: var(--ha-border-radius-sm); }
+:host(:not([narrow])) .pick-list { max-height: max(calc(var(--ha-space-10) * 8), 65dvh); }
+.pick-head { position: sticky; top: 0; z-index: 1; padding: var(--ha-space-1) var(--ha-space-3); background: var(--sl-card); color: var(--secondary-text-color); font-size: var(--ha-font-size-s); font-weight: var(--ha-font-weight-medium); border-bottom: 1px solid var(--divider-color); }
 .pick-list label { display: flex; align-items: center; gap: var(--ha-space-2); padding: var(--ha-space-2) var(--ha-space-3); cursor: pointer; min-height: var(--ha-space-10); }
 .pick-list label:hover { background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
 .pick-list .sub { display: block; color: var(--secondary-text-color); font-size: var(--ha-font-size-xs); overflow: hidden; text-overflow: ellipsis; }
@@ -489,7 +491,18 @@ input.wide { width: min(100%, 28em); }
 .zone-sensors { margin-top: var(--ha-space-2); }
 .field-path { display: block; margin-top: var(--ha-space-1); font-family: var(--sl-mono); font-size: var(--ha-font-size-xs); color: var(--secondary-text-color); }
 .unit { color: var(--secondary-text-color); }
-.bounds input[type="number"] { width: 6em; }
+.limits { display: grid; gap: var(--ha-space-2) var(--ha-space-6); grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
+.limits > .field { margin-bottom: 0; }
+.limit { max-width: 480px; padding: 0 var(--ha-space-1); }
+.limit .level-ends { flex-wrap: wrap; font-size: var(--ha-font-size-s); }
+.limit-end { display: inline-flex; align-items: center; gap: var(--ha-space-1); min-height: var(--ha-space-8); }
+.limit-clear { font: inherit; border: none; background: none; padding: var(--ha-space-1) var(--ha-space-2); min-height: var(--ha-space-8); cursor: pointer; color: inherit; text-decoration: underline; }
+.limit-clear[hidden] { display: none; }
+.dual input.unset::-webkit-slider-thumb { background: var(--sl-card); border-color: var(--secondary-text-color); }
+.dual input.unset::-moz-range-thumb { background: var(--sl-card); border-color: var(--secondary-text-color); }
+.bound-row { padding: var(--ha-space-3) 0; border-top: 1px solid var(--divider-color); }
+.bound-row:first-child { border-top: none; }
+.bound-row > .row { margin-bottom: var(--ha-space-2); }
 
 table { border-collapse: collapse; width: 100%; font-size: var(--ha-font-size-s); }
 th, td { text-align: left; padding: var(--ha-space-1) var(--ha-space-2); border-bottom: 1px solid var(--divider-color); vertical-align: top; }

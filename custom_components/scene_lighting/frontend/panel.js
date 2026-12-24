@@ -13,7 +13,6 @@ import { AreasView } from "./views/areas.js";
 import { DecisionsView } from "./views/decisions.js";
 import { DefaultsView } from "./views/defaults.js";
 import { GroupView } from "./views/group.js";
-import { HouseView } from "./views/house.js";
 import { LightsView } from "./views/lights.js";
 import { MoodsView } from "./views/moods.js";
 import { PlaylistsView } from "./views/playlists.js";
@@ -66,7 +65,6 @@ const TABS = [
       { id: "scene-browser", title: "Scene browser", View: DefaultsView, options: { only: ["area_state"] } },
       { id: "wled-effects", title: "WLED effects", View: DefaultsView, options: { only: ["wled_roles"] } },
       { id: "defaults", title: "Defaults", View: DefaultsView, options: { except: OWN_PART } },
-      { id: "house", title: "House", View: HouseView },
       { id: "transfer", title: "Import / export", View: TransferView },
     ],
   },

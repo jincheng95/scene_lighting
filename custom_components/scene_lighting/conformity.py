@@ -45,7 +45,7 @@ from homeassistant.helpers.start import async_at_started
 from . import calls
 from .catalogue.schema import Catalogue
 from .const import DOMAIN, MOOD_ADAPTIVE
-from .decisions import decision_log, in_flight, last_paint, note_read, recording
+from .decisions import decision_log, in_flight, last_paint, last_resend, note_read, recording
 from .hassview import is_state
 from .sleep_baseline import light_area
 from .state import layer as area_state
@@ -211,6 +211,10 @@ class Conformity:
             return True
         return clock() - last_paint(self.hass).get(zone, float("-inf")) < SETTLE_SECONDS
 
+    def resent(self, light: str) -> bool:
+        """The light got a missed command again a moment ago."""
+        return clock() - last_resend(self.hass).get(light, float("-inf")) < SETTLE_SECONDS
+
     def by_hand(self, context: Context) -> bool:
         """A user or an automation sent this report's call, and the integration did not."""
         return not calls.is_ours(self.hass, context) and bool(context.user_id or context.parent_id)
@@ -244,7 +248,7 @@ class Conformity:
             return
         base = self.baselines.setdefault(zone, {})
         seen = snapshot(new)
-        if light not in base or (self.settling(zone) and not self.by_hand(new.context)):
+        if light not in base or ((self.settling(zone) or self.resent(light)) and not self.by_hand(new.context)):
             base[light] = seen
             self._mark(zone, light, False)
             return

@@ -66,6 +66,25 @@ Every service is listed with its fields under **Developer tools → Actions**, d
 - An off paint under Sleep sets the Sleep level only on lit lights that stay on. Without the switch it also sets it on lit lights about to go dark, so that a later plain turn-on comes up dim; that shows as a warm flash before the lights go off.
 - Home Assistant has no public hook for this. The integration replaces the registered `light.turn_on` and `light.toggle` handlers and restores them on unload. An error while planning sends the call on unchanged, and an error while painting one light sends that light a plain turn-on.
 
+## Resend to missed lights
+
+A Zigbee or Wi-Fi light can lose one command while its neighbours take theirs. The integration compares each light it commanded with what the light reports, and resends the command on a miss.
+
+| Step | When |
+|---|---|
+| First check | 8 s after the command and its transition, because cloud lights and slow bulbs report late |
+| Next checks | 12 s after the first resend, 20 s after the second and the third |
+| Give up | After 3 resends, with one warning in the log |
+
+- Compared: on or off, brightness, colour temperature, and hue and saturation. Effects are not compared.
+- Commands that count: every light call of the integration, and each colour `scene_presets` sends for its scenes. A resend repeats the same colour, at transition 0.
+- A newer command, a change by a user or an automation, or a light that has shown the command once ends the check. A light switched at the wall after it matched the command stays as it is.
+- A light that takes a command its own way, such as a clipped colour, gets one resend and then keeps its look.
+- A light that becomes unavailable is not resent to.
+- WLED lights and groups are left out.
+- A running paint in the light's area postpones the resend by 8 s.
+- The decision log files each resend as `resend_missed` with the lights and the attempt.
+
 ## Reset lighting
 
 The integration tracks, per zone, which lights still look as the last paint left them.

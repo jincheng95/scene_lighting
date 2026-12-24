@@ -4,6 +4,7 @@ import { h, select } from "./dom.js";
 import { icon, svgPath } from "./icons.js";
 import { DAYS, MONTHS } from "./areas.js";
 import { parseNumber } from "./labels.js";
+import { LIMITS, isSet, limitScale, limitText } from "./limits.js";
 import { hexToRgb, rgbToHex } from "./scene.js";
 
 // A slider and a number box kept in step. `onInput` fires while dragging or
@@ -42,7 +43,7 @@ export function rangeInput({ value, min, max, step = 1, numberMin, numberMax, di
 
 // One slider with a floor thumb and a ceiling thumb. The thumbs never cross.
 // `highMin` is the lowest ceiling the class accepts. `onCommit` gets the side
-// that moved, "low" or "high", and its value.
+// that moved, "low" or "high", and its value; `onInput` gets both values and the side.
 
 export function dualRange({ low, high, min, max, step = 1, highMin = min, disabled, label, onInput, onCommit }) {
   const thumb = (side, value, text) => h("input", { type: "range", class: side, min, max, step, value, disabled, "aria-label": `${label} ${text}` });
@@ -61,20 +62,83 @@ export function dualRange({ low, high, min, max, step = 1, highMin = min, disabl
   lowEl.addEventListener("input", () => {
     if (Number(lowEl.value) > Number(highEl.value)) lowEl.value = highEl.value;
     paint();
-    onInput?.(Number(lowEl.value), Number(highEl.value));
+    onInput?.(Number(lowEl.value), Number(highEl.value), "low");
   });
   highEl.addEventListener("input", () => {
     const least = Math.max(highMin, Number(lowEl.value));
     if (Number(highEl.value) < least) highEl.value = String(least);
     paint();
-    onInput?.(Number(lowEl.value), Number(highEl.value));
+    onInput?.(Number(lowEl.value), Number(highEl.value), "high");
   });
   lowEl.addEventListener("change", () => onCommit?.("low", Number(lowEl.value)));
   highEl.addEventListener("change", () => onCommit?.("high", Number(highEl.value)));
   paint();
   wrap.low = lowEl;
   wrap.high = highEl;
+  wrap.paint = paint;
   return wrap;
+}
+
+// A brightness or colour temperature pair as one slider, with each end in words
+// below it. `unset` names what an end without a limit falls back to: that end
+// is stored as 0, its thumb rests at the end of the track, and Clear puts it
+// there. `texts` replaces the words. Both callbacks get the side and its value.
+
+export function limitRange({ kind, low, high, unset = "", label, texts, disabled, onInput, onCommit }) {
+  const spec = LIMITS[kind];
+  const scale = limitScale(kind, low, high);
+  const values = { low: Number(low) || 0, high: Number(high) || 0 };
+  const rest = { low: scale.min, high: scale.max };
+  const open = (side) => Boolean(unset) && !isSet(values[side]);
+  const at = (side) => (open(side) ? rest[side] : values[side]);
+  const name = label ? `${label} ${spec.title.toLowerCase()}` : spec.title;
+  const ends = {};
+  const slider = dualRange({
+    ...scale,
+    low: at("low"),
+    high: at("high"),
+    highMin: spec.highMin,
+    disabled,
+    label: name,
+    onInput: (a, b, side) => {
+      values[side] = side === "low" ? a : b;
+      draw();
+      onInput?.(side, values[side]);
+    },
+    onCommit: (side, value) => onCommit?.(side, value),
+  });
+  const draw = () => {
+    for (const side of ["low", "high"]) {
+      const text = texts ? texts[side](values[side]) : limitText(kind, side, values[side], unset);
+      slider[side].classList.toggle("unset", open(side));
+      slider[side].setAttribute("aria-valuetext", text);
+      ends[side].text.textContent = text;
+      ends[side].el.classList.toggle("unset", open(side));
+      if (ends[side].clear) ends[side].clear.hidden = open(side);
+    }
+  };
+  for (const side of ["low", "high"]) {
+    const text = h("span");
+    const clear = unset && !disabled
+      ? h("button", {
+          class: "limit-clear",
+          type: "button",
+          "aria-label": `Clear ${name} ${spec.ends[side === "low" ? 0 : 1].toLowerCase()}`,
+          onclick: () => {
+            values[side] = 0;
+            slider[side].value = String(rest[side]);
+            slider.paint();
+            draw();
+            slider[side].focus();
+            onInput?.(side, 0);
+            onCommit?.(side, 0);
+          },
+        }, "Clear")
+      : null;
+    ends[side] = { text, clear, el: h("span", { class: "limit-end" }, text, clear) };
+  }
+  draw();
+  return h("div", { class: "limit" }, slider, h("div", { class: "level-ends" }, ends.low.el, ends.high.el));
 }
 
 // A month and a day, for a date that comes back every year. `value` is MM-DD

@@ -15,6 +15,7 @@ takes one of five cases.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -250,6 +251,17 @@ class AreaPaint:
         p = self.pools
         await self.run.call("scene_presets", "stop_dynamic_scenes_for_targets", {"targets": {"entity_id": p.candidates + p.standalone}}, coe=True)
 
+    async def paint_and_clear_accents(self, lights: list[str], *, glow: bool = False) -> None:
+        """Paint the lights while the accents go off, so a slow accent device holds nothing up."""
+        steps = []
+        if accents := [e for e in self.pools.standalone if e not in lights]:
+            steps.append(self.run.call("light", "turn_off", {"transition": self.transition}, entities=accents, coe=True))
+        if lights:
+            steps.append(self.run.step("paint_adaptive_lighting", self.paint_data(lights, self.transition, glow=glow), coe=True))
+        for result in await asyncio.gather(*steps, return_exceptions=True):
+            if isinstance(result, BaseException):
+                raise result
+
     async def muted_off(self) -> None:
         lit = expanded_ids(self.hass, self.suppress, "on")
         if lit:
@@ -391,13 +403,10 @@ class AreaPaint:
         if self.adaptive:
             release = False if wled_dark else await self.solid_release()
             await self.stop_dynamic()
-            if p.standalone:
-                await self.run.call("light", "turn_off", {"transition": self.transition}, entities=p.standalone, coe=True)
             await self.muted_off()
             segments = [] if wled_dark else self.lit_only(self.unsuppressed(p.paint_segments))
             lights = self.lit_only(self.unsuppressed(p.candidates)) + segments
-            if lights:
-                await self.run.step("paint_adaptive_lighting", self.paint_data(lights, self.transition), coe=True)
+            await self.paint_and_clear_accents(lights)
             if p.masters and not wled_dark:
                 if release and not p.pre_pinned:
                     await self.run.delay(wled.FADE_WAIT)
@@ -417,11 +426,7 @@ class AreaPaint:
         await self.stop_dynamic()
         if self.adaptive:
             release = await self.solid_release()
-            if p.standalone:
-                await self.run.call("light", "turn_off", {"transition": self.transition}, entities=p.standalone, coe=True)
-            lights = p.candidates + p.paint_segments
-            if lights:
-                await self.run.step("paint_adaptive_lighting", self.paint_data(lights, self.transition, glow=True), coe=True)
+            await self.paint_and_clear_accents(p.candidates + p.paint_segments, glow=True)
             if p.has_wled:
                 await self.run.step("apply_wled_area", self.effects_data(MOOD_ADAPTIVE), coe=True)
             if p.paint_segments:

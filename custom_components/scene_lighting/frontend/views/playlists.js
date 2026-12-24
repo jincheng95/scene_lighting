@@ -6,7 +6,7 @@
 // can be copied. The preview runs on the server with the engine a button
 // press uses, for the draft as it stands.
 
-import { button, iconButton, monthDay, sceneThumb, toggleSwitch } from "../lib/controls.js";
+import { button, iconButton, limitRange, monthDay, rangeInput, sceneThumb, toggleSwitch } from "../lib/controls.js";
 import { windowProblem } from "../lib/areas.js";
 import { clone, deepEqual } from "../lib/diff.js";
 import { debounce, errorBox, field, h, replace, select } from "../lib/dom.js";
@@ -47,13 +47,6 @@ const FALLBACK_ICON = "mdi:playlist-music";
 const BUILTIN = "builtin:";
 const DAY_TICKS = [0, 6, 12, 18].map((hour) => ({ at: hour / 24, text: clockText(hour * 60) }));
 const MONTHS = ["Jan", "Apr", "Jul", "Oct"];
-
-const FIT_FIELDS = [
-  ["night", "At solar midnight", "%", 0, 100, "The brightness to aim for in the middle of the night."],
-  ["day", "At solar noon", "%", 0, 100, "The brightness to aim for at midday. The aim follows the sun between the two, so a winter evening is dimmer than a summer one."],
-  ["tolerance", "Leeway", "%", 1, 100, "How far a scene may be from the aim."],
-  ["min_pool", "Fewest scenes", "", 1, 1000, "The leeway widens until this many scenes fit."],
-];
 
 export class PlaylistsView {
   constructor(ctx) {
@@ -473,26 +466,11 @@ export class PlaylistsView {
         ? h(
             "div",
             { class: "grid" },
-            FIT_FIELDS.map(([key, label, unit, min, max, help]) =>
-              field(
-                unit ? `${label} (${unit})` : label,
-                h("input", {
-                  type: "number",
-                  min,
-                  max,
-                  step: 1,
-                  value: fit[key],
-                  disabled: locked,
-                  onchange: (ev) => {
-                    const value = Math.round(Number(ev.target.value));
-                    const next = ev.target.value !== "" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : this.draft.brightness[key];
-                    ev.target.value = next;
-                    this.lastFit = { ...this.draft.brightness, [key]: next };
-                    this.change({ ...this.draft, brightness: { ...this.lastFit } });
-                  },
-                }),
-                help,
-              ),
+            this.aimFields(fit, locked),
+            field(
+              "Fewest scenes",
+              h("input", { type: "number", min: 1, max: 1000, step: 1, value: fit.min_pool, disabled: locked, onchange: (ev) => (ev.target.value = this.setFit("min_pool", ev.target.value, 1, 1000)) }),
+              "The leeway widens until this many scenes fit.",
             ),
           )
         : null,
@@ -580,6 +558,57 @@ export class PlaylistsView {
       ],
     });
     return row;
+  }
+
+  // Store one brightness setting, held to its reach. A blank keeps the last value, which it returns.
+
+  setFit(key, raw, min, max) {
+    const value = Math.round(Number(raw));
+    const next = raw !== "" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : this.draft.brightness[key];
+    this.lastFit = { ...this.draft.brightness, [key]: next };
+    this.change({ ...this.draft, brightness: { ...this.lastFit } });
+    return next;
+  }
+
+  // The night and day aim on one slider, and the leeway. A mix that aims higher
+  // at night than by day keeps a slider for each, as one slider cannot cross.
+
+  aimFields(fit, locked) {
+    const single = (key, label, min, help) => {
+      const slider = rangeInput({
+        value: fit[key],
+        min,
+        max: 100,
+        disabled: locked,
+        label,
+        onCommit: (value) => {
+          const kept = this.setFit(key, value ?? "", min, 100);
+          slider.number.value = kept;
+          slider.range.value = kept;
+        },
+      });
+      return field(`${label} (%)`, slider, help);
+    };
+    const help = "The aim follows the sun from one to the other, so a winter evening is dimmer than a summer one.";
+    const aim =
+      fit.night > fit.day
+        ? [single("night", "At solar midnight", 0, help), single("day", "At solar noon", 0, "")]
+        : h(
+            "div",
+            { class: "field" },
+            h("span", { class: "field-label" }, "Brightness to aim for"),
+            limitRange({
+              kind: "brightness",
+              low: fit.night,
+              high: fit.day,
+              label: "Aim",
+              disabled: locked,
+              texts: { low: (v) => `Midnight ${v}%`, high: (v) => `Noon ${v}%` },
+              onCommit: (side, value) => this.setFit(side === "low" ? "night" : "day", value, 0, 100),
+            }),
+            h("span", { class: "help" }, help),
+          );
+    return [aim, single("tolerance", "Leeway", 1, "How far a scene may be from the aim.")];
   }
 
   weightBox(entry, label, onChange) {

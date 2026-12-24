@@ -21,6 +21,7 @@ from .const import DOMAIN, PLATFORMS
 from .image_http import async_setup_image_views
 from .painters import async_setup_painters
 from .panel import async_register_panel, async_unregister_panel
+from .resend import async_setup_resend
 from .services import async_setup_services, loaded_store
 from .sleep_baseline import async_setup_sleep_baseline
 from .state import async_setup_state, layer_of
@@ -72,6 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SceneLightingConfigEntry
     entry.async_on_unload(async_setup_sleep_baseline(hass, loaded_store))
     entry.async_on_unload(async_setup_bare_turn_on(hass, loaded_store))
     entry.async_on_unload(async_setup_conformity(hass, lambda _: store))
+    entry.async_on_unload(async_setup_resend(hass))
     if layer.catalogue.areas:
         layer.forwarded = True
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

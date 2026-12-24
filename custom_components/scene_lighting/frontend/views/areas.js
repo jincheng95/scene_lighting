@@ -7,9 +7,8 @@
 // bounds and the threshold go through `areas/set`, which writes through the
 // state layer. An area's record opens in the dialog.
 
-import { button, goLink, iconButton, linkChip, toggleSwitch } from "../lib/controls.js";
+import { button, goLink, iconButton, limitRange, linkChip, toggleSwitch } from "../lib/controls.js";
 import {
-  BOUNDS,
   boundValue,
   lightText,
   minutesLeft,
@@ -21,8 +20,10 @@ import {
 import { errorBox, field, h, replace, select } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
 import { areaIcon, floorIcon, icon, moodIcon } from "../lib/icons.js";
+import { LIMITS } from "../lib/limits.js";
 import { byFloor, lightingKey } from "../lib/places.js";
 import { loadPref, savePref } from "../lib/prefs.js";
+import { PendingWrites } from "../lib/writes.js";
 import { LightGroups } from "./light-groups.js";
 import { stateFold } from "./state-table.js";
 
@@ -41,6 +42,7 @@ export class AreasView {
     this.folds = new Folds("areas");
     this.groups = new LightGroups(ctx);
     this.showPlain = loadPref(PLAIN_KEY, true);
+    this.writes = new PendingWrites();
   }
 
   isDirty() {
@@ -55,6 +57,7 @@ export class AreasView {
 
   async show({ area = "" } = {}) {
     if (!this.state) replace(this.el, h("div", { class: "loading" }, "Loading areas…"));
+    await this.writes.flush();
     const load = () => Promise.all([this.ctx.catalogue(), this.ctx.api.areasState(), this.groups.load()]);
     try {
 
@@ -87,6 +90,30 @@ export class AreasView {
     await this.show();
   }
 
+  // A limit is written without a redraw, so the slider keeps its focus and the
+  // other thumb its drag. Only the held-state table is drawn again.
+
+  setBound(key, zone, name, value) {
+    this.writes.put(`${key}/${zone}/${name}`, async () => {
+      try {
+        await this.ctx.api.setAreaSlot(key, "bound", zone, name, value);
+        this.state = await this.ctx.api.areasState();
+        this.held[key]?.replaceChildren(...[this.heldState(key)].filter(Boolean));
+      } catch (err) {
+        this.ctx.toast(this.ctx.errorText(err));
+        setTimeout(() => this.show());
+      }
+    });
+  }
+
+  heldState(key) {
+    const many = this.catalogue.areas[key].ha_areas.length > 1;
+    return stateFold(this.folds, key, slotsOf(this.state.slots, key), {
+      zoneName: (zone) => (many ? this.zoneName(zone) : ""),
+      open: (id) => this.ctx.entity(id),
+    });
+  }
+
   haArea(zone) {
     return this.groups.lights.areas.find((a) => a.area_id === zone) || { area_id: zone, name: zone, icon: null };
   }
@@ -106,6 +133,7 @@ export class AreasView {
     const { areas, floors = [] } = this.groups.lights;
     this.folds.reset();
     this.cards = {};
+    this.held = {};
     const floorTitle = ({ floor }) => (floor.floor_id ? [floorIcon(floor), floor.name] : [icon("mdi:home-outline"), "On no floor"]);
     const sections = byFloor(lighting, areas, floors, this.showPlain ? extras : []);
     replace(
@@ -204,10 +232,7 @@ export class AreasView {
           ),
         ),
         zones.map((zone) => this.zoneBlock(key, zone, live, many)),
-        stateFold(this.folds, key, slotsOf(this.state.slots, key), {
-          zoneName: (zone) => (many ? this.zoneName(zone) : ""),
-          open: (id) => this.ctx.entity(id),
-        }),
+        (this.held[key] = h("div", null, this.heldState(key))),
         h("div", { class: "row" }, iconButton("mdi:pencil", "Edit area", () => this.ctx.open("area", { key })), linkChip([icon("mdi:history"), "Decisions"], () => this.ctx.open("decisions", { area: key }))),
       ],
     });
@@ -243,22 +268,25 @@ export class AreasView {
         body: [
           h(
             "div",
-            { class: "row bounds" },
-            BOUNDS.map(([name, label, max, step]) =>
-              field(
-                label,
-                h("input", {
-                  type: "number",
-                  min: 0,
-                  max,
-                  step,
-                  value: boundValue(shown.bounds?.[name]),
-                  onchange: (ev) => this.run(() => this.ctx.api.setAreaSlot(key, "bound", zone, name, Number(ev.target.value))),
+            { class: "limits" },
+            Object.entries(LIMITS).map(([kind, { title }]) => {
+              const names = { low: `min_${kind}`, high: `max_${kind}` };
+              return h(
+                "div",
+                { class: "field" },
+                h("span", { class: "field-label" }, title),
+                limitRange({
+                  kind,
+                  low: boundValue(shown.bounds?.[names.low]),
+                  high: boundValue(shown.bounds?.[names.high]),
+                  unset: "house limit",
+                  label: this.zoneName(zone),
+                  onCommit: (side, value) => this.setBound(key, zone, names[side], value),
                 }),
-              ),
-            ),
+              );
+            }),
           ),
-          h("p", { class: "help" }, "0 uses the house-wide limit."),
+          h("p", { class: "help" }, "Clear an end to use the house limit there."),
         ],
       }),
       this.folds.section({

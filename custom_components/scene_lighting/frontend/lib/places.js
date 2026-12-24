@@ -68,3 +68,11 @@ export function byFloor(lightingAreas, haAreas, floors, extras) {
   for (const area of haAreas) if (extras.includes(area.area_id)) group(area.floor_id || "").areas.push(area);
   return groups.filter((g) => g.keys.length || g.areas.length);
 }
+
+// The lights a group's picker lists: its saved members first, then the area's
+// other lights. A member from outside the area has `here` false.
+
+export function groupChoices(areaLights, members) {
+  const rest = areaLights.filter((id) => !members.includes(id));
+  return [...members, ...rest].map((id) => ({ id, here: areaLights.includes(id), member: members.includes(id) }));
+}

@@ -8,21 +8,20 @@
 // prose. A field the help does not cover lands in an "Other fields" JSON box.
 // The server validates every save against the schema.
 
-import { button, toggleSwitch } from "../lib/controls.js";
+import { button, limitRange, toggleSwitch } from "../lib/controls.js";
 import { helpEntries, liveValue, recordOf, uncovered } from "../lib/defaults.js";
 import { clone, deepEqual } from "../lib/diff.js";
 import { errorBox, h, replace } from "../lib/dom.js";
 import { Folds } from "../lib/fold.js";
 import { entityPicker } from "../lib/ha.js";
 import { areaIcon } from "../lib/icons.js";
+import { LIMITS } from "../lib/limits.js";
 import { parseServerError, validateDefaultRoles } from "../lib/scene.js";
 import { roleEditor } from "./role-editor.js";
 
-const BOUND_COLUMNS = [
-  ["bri_min", "Lowest %"],
-  ["bri_max", "Highest %"],
-  ["k_min", "Warmest K"],
-  ["k_max", "Coolest K"],
+const BOUND_PAIRS = [
+  ["brightness", "bri_min", "bri_max"],
+  ["kelvin", "k_min", "k_max"],
 ];
 
 const getPath = (obj, path) => (path === "" ? obj : path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj));
@@ -232,6 +231,13 @@ export class DefaultsView {
         });
       case "number":
         return h("span", { class: "row" }, this.numberInput(value, set, at, f), f.unit ? h("span", { class: "unit" }, f.unit) : null);
+      case "limits":
+        return limitRange({
+          kind: f.kind,
+          low: value?.[f.low],
+          high: value?.[f.high],
+          onInput: (side, next) => (setPath(this.draft, `${f.path}.${side === "low" ? f.low : f.high}`, next), this.changed()),
+        });
       case "select":
         return h(
           "select",
@@ -259,9 +265,9 @@ export class DefaultsView {
       case "map":
         return this.mapEditor(value || (set({}), getPath(this.draft, f.path)), f, at);
       case "bounds":
-        return this.boundsEditor(value || (set({}), getPath(this.draft, f.path)), at);
+        return this.boundsEditor(value || (set({}), getPath(this.draft, f.path)));
       case "area_bounds":
-        return this.areaBoundsEditor(value || (set({}), getPath(this.draft, f.path)), f, at);
+        return this.areaBoundsEditor(value || (set({}), getPath(this.draft, f.path)));
       default:
         return this.jsonBox(value ?? null, set, at);
     }
@@ -392,37 +398,32 @@ export class DefaultsView {
     );
   }
 
-  // Scene to four limits, one table row per scene.
+  // Scene to four limits, one block per scene.
 
-  boundsEditor(map, at) {
+  boundsEditor(map) {
     return h(
       "div",
-      { class: "table-wrap bounds" },
-      h(
-        "table",
-        null,
-        h("thead", null, h("tr", null, h("th", null, "Scene"), BOUND_COLUMNS.map(([, title]) => h("th", null, title)), h("th", null, ""))),
+      null,
+      Object.entries(map).map(([scene, row], i) =>
         h(
-          "tbody",
-          null,
-          Object.entries(map).map(([scene, row], i) =>
-            h(
-              "tr",
-              null,
+          "div",
+          { class: "bound-row" },
+          h(
+            "div",
+            { class: "row" },
+            h("input", { type: "text", value: scene, "aria-label": `Scene ${i + 1}`, ...this.keyEvents(map, i) }),
+            button("Remove", () => (this.rebuild(map, Object.entries(map).filter((_, j) => j !== i)), this.render()), "small"),
+          ),
+          h(
+            "div",
+            { class: "limits" },
+            BOUND_PAIRS.map(([kind, low, high]) =>
               h(
-                "td",
-                null,
-                h("input", {
-                  type: "text",
-                  value: scene,
-                  "aria-label": `Scene ${i + 1}`,
-                  ...this.keyEvents(map, i),
-                }),
+                "div",
+                { class: "field" },
+                h("span", { class: "field-label" }, LIMITS[kind].title),
+                limitRange({ kind, low: row[low], high: row[high], unset: "area's limit", label: scene, onInput: (side, value) => ((row[side === "low" ? low : high] = value), this.changed()) }),
               ),
-              BOUND_COLUMNS.map(([key, title]) =>
-                h("td", null, this.numberInput(row[key], (n) => ((row[key] = n), this.changed()), `${at}.${scene}.${key}`, { min: 0, max: 10000, step: 1, label: `${scene} ${title}` })),
-              ),
-              h("td", null, button("Remove", () => (this.rebuild(map, Object.entries(map).filter((_, j) => j !== i)), this.render()), "small")),
             ),
           ),
         ),
@@ -439,7 +440,7 @@ export class DefaultsView {
 
   // Area to a bounds table.
 
-  areaBoundsEditor(map, f, at) {
+  areaBoundsEditor(map) {
     return h(
       "div",
       { class: "stack" },
@@ -460,7 +461,7 @@ export class DefaultsView {
             }),
             button("Remove area", () => (this.rebuild(map, Object.entries(map).filter((_, j) => j !== i)), this.render()), "small"),
           ),
-          this.boundsEditor(rows, `${at}.${area}`),
+          this.boundsEditor(rows),
         ),
       ),
       button("Add area", () => {

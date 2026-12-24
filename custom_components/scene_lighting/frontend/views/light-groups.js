@@ -8,6 +8,7 @@
 import { button, iconButton, linkChip, textInput } from "../lib/controls.js";
 import { errorBox, field, h, replace } from "../lib/dom.js";
 import { icon, lightIcon } from "../lib/icons.js";
+import { groupChoices } from "../lib/places.js";
 
 const SPREAD = "";
 const NEW = "\u0000new";
@@ -164,16 +165,16 @@ export class LightGroups {
     this.draw(zone);
   }
 
-  // Lights of the area, then members from elsewhere, which can only leave.
+  // The order holds while the editor is open, so a ticked light does not jump.
 
   choices(zone) {
     const here = zone === SPREAD ? [] : this.lightsIn(zone).map((l) => l.entity_id);
-    return [...here, ...this.edit.before.members.filter((id) => !here.includes(id))].map((id) => ({ id, here: here.includes(id) }));
+    return groupChoices(here, [...this.edit.before.members].sort((a, b) => this.nameOf(a).localeCompare(this.nameOf(b))));
   }
 
   editor(zone, { title, named, excluded = [] }) {
     const { edit } = this;
-    const rows = this.choices(zone).map(({ id, here }) => {
+    const rows = this.choices(zone).map(({ id, here, member }) => {
       const light = this.byId.get(id);
       const note = excluded.includes(id) ? "Excluded in Magic Areas, so it has no effect" : here || zone === SPREAD ? "" : "Not in this area";
       const box = h("input", { type: "checkbox", checked: edit.members.has(id), onchange: (ev) => (ev.target.checked ? edit.members.add(id) : edit.members.delete(id), refresh()) });
@@ -185,14 +186,18 @@ export class LightGroups {
         h("span", { class: "grow" }, this.nameOf(id), h("span", { class: "sub" }, id)),
         note ? h("span", { class: "chip warning" }, note) : null,
       );
-      return { id, box, el, text: `${this.nameOf(id)} ${id}`.toLowerCase() };
+      return { id, box, el, member, text: `${this.nameOf(id)} ${id}`.toLowerCase() };
     });
     const count = h("span", { class: "muted grow" });
     const save = button("Save", () => this.save(), "primary", { disabled: true });
     const none = h("p", { class: "muted", hidden: true }, "No light matches.");
+    const parts = [["In this group", rows.filter((r) => r.member)], ["Other lights", rows.filter((r) => !r.member)]]
+      .filter(([, list]) => list.length)
+      .map(([text, list]) => ({ list, head: h("div", { class: "pick-head" }, text) }));
     const filter = () => {
       const q = edit.query.trim().toLowerCase();
       for (const row of rows) row.el.hidden = Boolean(q) && !row.text.includes(q);
+      for (const { head, list } of parts) head.hidden = parts.length < 2 || list.every((row) => row.el.hidden);
       none.hidden = rows.some((row) => !row.el.hidden);
     };
     const refresh = () => {
@@ -225,7 +230,7 @@ export class LightGroups {
         button("All", () => setAll(true), "small"),
         button("None", () => setAll(false), "small"),
       ),
-      h("div", { class: "pick-list" }, rows.map((row) => row.el), none),
+      h("div", { class: "pick-list" }, parts.map(({ head, list }) => [head, list.map((row) => row.el)]), none),
       edit.error ? errorBox(edit.error) : null,
       h("div", { class: "row" }, count, button("Cancel", () => ((this.edit = null), this.draw(zone))), save),
     );

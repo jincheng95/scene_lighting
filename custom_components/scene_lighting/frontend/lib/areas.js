@@ -98,19 +98,12 @@ const SLOT_LABELS = {
   pre_sleep: "Pick before Sleep",
 };
 
-const WLED_LABELS = {
-  external_preset_change: "WLED preset changed outside",
-  ha_preset_requests: "WLED presets asked for",
-  exact_preset_active: "WLED exact preset shown",
-};
-
 // What a slot is called in the state list. `zoneName` is set when its area has several zones.
 
 export function slotLabel(slot, zoneName = "") {
   let label = SLOT_LABELS[slot.kind];
   if (slot.kind === "bound") label = `Adaptive ${lowerFirst(BOUNDS.find(([name]) => name === slot.name)?.[1] || slot.name)}`;
   if (slot.kind === "season") label = `${slot.name} season`;
-  if (slot.kind === "wled") label = WLED_LABELS[slot.name] || slot.name;
   label = label || slot.kind;
   return zoneName ? `${zoneName}: ${lowerFirst(label)}` : label;
 }

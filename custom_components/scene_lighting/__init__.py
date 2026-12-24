@@ -19,6 +19,7 @@ from .catalogue import CatalogueError, CatalogueStore
 from .conformity import async_setup_conformity, async_setup_conformity_service
 from .const import DOMAIN, PLATFORMS
 from .image_http import async_setup_image_views, image_root
+from .image_revisions import images_changed
 from .painters import async_setup_painters
 from .panel import async_register_panel, async_unregister_panel
 from .ready_sizes import async_remove_ready_sizes, async_setup_ready_sizes, async_stop_ready_sizes
@@ -76,6 +77,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: SceneLightingConfigEntry
     entry.async_on_unload(async_setup_conformity(hass, lambda _: store))
     entry.async_on_unload(async_setup_resend(hass))
     entry.async_on_unload(await async_setup_ready_sizes(hass, store, image_root(hass)))
+    entry.async_on_unload(store.async_add_listener(lambda: images_changed(hass)))
+
+    # Revision subscribers read the catalogue once the entry counts as loaded.
+
+    entry.async_on_unload(entry.async_on_state_change(lambda: images_changed(hass)))
     if layer.catalogue.areas:
         layer.forwarded = True
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

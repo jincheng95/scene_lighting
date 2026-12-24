@@ -1,4 +1,7 @@
-"""Websocket API for the panel: catalogue, decision log, playlists, lights and their labels, light groups, preview and scene images. Every command is admin-only."""
+"""Websocket API for the panel: catalogue, decision log, playlists, lights and their labels, light groups, preview and scene images.
+
+Every command is admin-only except `images/subscribe`, which dashboards use.
+"""
 
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ from .catalogue.yaml_io import is_empty
 from .const import COMPUTED_MOODS, DOMAIN, SECTION_SCENES, SECTIONS
 from .decisions import decision_log
 from .image_http import image_root, prerender
+from .image_revisions import RevisionFeed, images_changed
 from .images import NAMED, SIZES, VARIANTS, ImagePlan, art_svg, delete_photo, import_folder, list_images, plan_for, remove_photo, rename_photo
 from .labels import LABEL_CLASS_BY_KEY, REASON_TEXT, bound_pairs, entity_labels, label_classes, label_groups, label_state, profile_from_hass, relabel
 from .light_facts import ABILITIES, MAGIC_AREAS, area_of, is_group, light_facts
@@ -91,6 +95,7 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_labels_set,
         ws_preview,
         ws_images_list,
+        ws_images_subscribe,
         ws_images_delete,
         ws_images_import,
         ws_images_preview,
@@ -183,6 +188,7 @@ async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         return
     if msg["section"] == SECTION_SCENES:
         await hass.async_add_executor_job(delete_photo, image_root(hass), msg["key"])
+        images_changed(hass)
     connection.send_result(msg["id"])
 
 
@@ -788,6 +794,16 @@ async def ws_images_list(hass: HomeAssistant, connection: websocket_api.ActiveCo
     )
 
 
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/images/subscribe"})
+@callback
+def ws_images_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Every scene's image revision, now and after each change. Any signed-in user may ask; it holds scene names and hashes only."""
+    feed = RevisionFeed(hass, connection, msg["id"])
+    connection.subscriptions[msg["id"]] = feed.stop
+    connection.send_result(msg["id"])
+    feed.changed()
+
+
 @websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/images/delete", probatio.Required("scene"): str})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -822,6 +838,9 @@ async def ws_images_import(hass: HomeAssistant, connection: websocket_api.Active
     except ValueError as err:
         connection.send_error(msg["id"], ERR_INVALID, str(err))
         return
+    finally:
+        if not msg["dry_run"]:
+            images_changed(hass)
     if not msg["dry_run"] and (ready := ready_sizes(hass)) is not None:
         ready.fill()
     connection.send_result(msg["id"], result)

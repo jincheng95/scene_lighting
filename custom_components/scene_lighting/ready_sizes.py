@@ -62,9 +62,10 @@ MAX_CANDIDATES = 64
 
 # A size nobody asked for in `FORGET_DAYS` is dropped. A full budget gives up
 # sizes idle for over `YIELD_DAYS` to a newcomer. Any other custom file goes at that age too.
+# Browsers keep versioned pictures for a year, so a size in daily use can go weeks without a request.
 
-FORGET_DAYS = 30
-YIELD_DAYS = 7
+FORGET_DAYS = 90
+YIELD_DAYS = 30
 
 SCENE_PAUSE = 0.2
 TIDY_EVERY = timedelta(days=1)

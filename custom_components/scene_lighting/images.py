@@ -104,6 +104,11 @@ SIZE_NAMES = tuple(NAMED)
 DEFAULT_SIZE = "hero"
 
 PHOTO = "photo"
+
+# Change this when photos are cropped or encoded another way, so cached pictures move on.
+
+PHOTO_LOOK = "photo"
+
 ABSTRACT = "abstract"
 PRESET = "preset"
 VARIANTS = (PHOTO, PRESET, ABSTRACT)
@@ -234,7 +239,7 @@ def _hash(parts: list[object]) -> str:
 
 def photo_revision(plan: ImagePlan, stamp: str) -> str:
     """A short hash of what a served photo depends on. `stamp` identifies the stored file."""
-    return _hash([PHOTO, stamp, list(plan.focal), plan.thumb])
+    return _hash([PHOTO_LOOK, stamp, list(plan.focal), plan.thumb])
 
 
 def art_revision(plan: ImagePlan, kind: str = "") -> str:
@@ -243,7 +248,16 @@ def art_revision(plan: ImagePlan, kind: str = "") -> str:
 
 def revision(plan: ImagePlan, stamp: str | None) -> str:
     """The scene's image revision, for `?v=`. It covers both variants, because one URL parameter serves any of them."""
-    return _hash([stamp, list(plan.focal), plan.thumb, art_revision(plan)])
+    return _hash([PHOTO_LOOK, stamp, list(plan.focal), plan.thumb, art_revision(plan)])
+
+
+def current_revision(root: Path, plan: ImagePlan) -> str:
+    """The scene's revision right now, from the stored photo."""
+    src = find_photo(root, plan.name)
+    try:
+        return revision(plan, photo_stamp(src) if src is not None else None)
+    except FileNotFoundError:
+        return revision(plan, None)
 
 
 def art_svg(plan: ImagePlan, size: Size, kind: str = "") -> str:
@@ -299,9 +313,15 @@ def photo_stamps(root: Path, where: str = ORIGINALS) -> dict[str, str]:
     with os.scandir(folder) as entries:
         for entry in entries:
             stem, ext = os.path.splitext(entry.name)
-            if ext in PHOTO_EXTS and entry.is_file():
-                st = entry.stat()
-                out[stem] = f"{st.st_mtime_ns}-{st.st_size}"
+            if ext not in PHOTO_EXTS:
+                continue
+
+            # Another thread may replace a photo during the scan.
+
+            with contextlib.suppress(FileNotFoundError):
+                if entry.is_file():
+                    st = entry.stat()
+                    out[stem] = f"{st.st_mtime_ns}-{st.st_size}"
     return out
 
 
@@ -563,10 +583,11 @@ def save_photo(root: Path, plan: ImagePlan, data: bytes) -> str:
     path = root / ORIGINALS / f"{file_stem(plan.name)}{ext}"
 
     # The new file is on disk before the old one moves, so a failed write changes nothing.
+    # The lock keeps two uploads for one scene apart.
 
     fresh = path.with_name(f"{path.name}.new")
-    _write(fresh, clean)
     with RENDER_LOCK:
+        _write(fresh, clean)
         first = find_photo(root, plan.name)
         if first is not None and find_photo(root, plan.name, PRESETS) is None:
             (root / PRESETS).mkdir(parents=True, exist_ok=True)
@@ -587,6 +608,11 @@ def list_images(root: Path, catalogue: Catalogue) -> dict[str, dict[str, object]
         stamp = stamps.get(file_stem(name))
         out[name] = {"photo": stamp is not None, "preset": file_stem(name) in presets, "type": plan.type, "revision": revision(plan, stamp)}  # type: ignore[arg-type]
     return out
+
+
+def list_revisions(root: Path, catalogue: Catalogue) -> dict[str, str]:
+    """The revision of every known scene."""
+    return {name: str(row["revision"]) for name, row in list_images(root, catalogue).items()}
 
 
 # --- Folder import ----------------------------------------------------------------

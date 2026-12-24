@@ -28,7 +28,8 @@ from homeassistant.core import HomeAssistant, callback
 
 from .catalogue import CatalogueStore
 from .const import DOMAIN
-from .images import DEFAULT_SIZE, MAX_UPLOAD_BYTES, SIZE_NAMES, ImagePlan, ImageRejected, ImageRequest, Served, parse_request, plan_for, read_image, render_image, render_sizes, save_photo
+from .image_revisions import images_changed
+from .images import DEFAULT_SIZE, MAX_UPLOAD_BYTES, SIZE_NAMES, ImagePlan, ImageRejected, ImageRequest, Served, current_revision, parse_request, plan_for, read_image, render_image, render_sizes, save_photo
 from .ready_sizes import ready_sizes
 from .tasks import spawn
 
@@ -37,7 +38,8 @@ CHUNK = 64 * 1024
 PHOTO_TYPE = "image/webp"
 MAX_NAME = 512
 
-# A request with `?v=` names one revision, so the browser may keep it.
+# A request whose `?v=` is the scene's current revision may stay in the browser.
+# Any other `v` gets the plain header, so an outdated URL never pins a picture.
 
 CACHE_VERSIONED = "public, max-age=31536000, immutable"
 CACHE_PLAIN = "public, max-age=300"
@@ -116,6 +118,7 @@ async def async_serve(hass: HomeAssistant, plan: ImagePlan, want: ImageRequest) 
 @callback
 def prerender(hass: HomeAssistant, store: CatalogueStore, name: str) -> None:
     """Make a scene's derived sizes in the background, after its photo, crop or name changed."""
+    images_changed(hass)
     plan = plan_for(store.catalogue, name)
     if plan is not None:
         spawn(hass, _prerender(hass, plan), f"prerender {name}")
@@ -140,6 +143,13 @@ async def _respond(request: web.Request, size: str, scene: str) -> web.StreamRes
         want = parse_request(size, request.query)
     except ValueError as err:
         return web.Response(status=HTTPStatus.BAD_REQUEST, text=str(err))
+
+    # `v` must be current both before and after the picture is read, so a photo stored in between is never pinned.
+
+    async def is_current() -> bool:
+        return "v" in request.query and request.query["v"] == await hass.async_add_executor_job(current_revision, image_root(hass), plan)
+
+    current = await is_current()
     try:
         body, content_type, rev = await async_serve(hass, plan, want)
     except ImportError:
@@ -148,8 +158,9 @@ async def _respond(request: web.Request, size: str, scene: str) -> web.StreamRes
         return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, headers={"Retry-After": "5"})
     if content_type == PHOTO_TYPE and (ready := ready_sizes(hass)) is not None:
         ready.note(scene, want)
+    current = current and await is_current()
     etag = f'"{rev}-{want.size.label}"'
-    headers = {"ETag": etag, "Cache-Control": CACHE_VERSIONED if "v" in request.query else CACHE_PLAIN, "X-Content-Type-Options": "nosniff"}
+    headers = {"ETag": etag, "Cache-Control": CACHE_VERSIONED if current else CACHE_PLAIN, "X-Content-Type-Options": "nosniff"}
     if etag in request.headers.get("If-None-Match", ""):
         return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=headers)
     return web.Response(body=body, content_type=content_type, headers=headers)
@@ -249,5 +260,7 @@ class SceneImageUploadView(HomeAssistantView):
             return self.json_message(str(err), REJECT_STATUS[err.code], err.code)
         except ImportError:
             return self.json_message(NO_PILLOW, HTTPStatus.SERVICE_UNAVAILABLE, "no_pillow")
+        finally:
+            images_changed(hass)
         prerender(hass, store, scene)
         return self.json({"scene": scene, "photo": True, "revision": rev})

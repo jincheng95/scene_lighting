@@ -135,5 +135,7 @@ The integration tracks, per zone, which lights still look as the last paint left
 A dashboard loads a scene's picture from `/api/scene_lighting/image/<size>/<scene>`, where the size is `thumb`, `hero` or `full`. The query picks any other size, as in `?width=800` or `?width=800&height=400`.
 
 - Once a size was asked for five scenes, the integration renders it for every scene in the background
-- A daily check drops a size nobody asked for in 30 days and deletes its files
+- A daily check drops a size nobody asked for in 90 days and deletes its files
+- Browsers keep a picture for 5 minutes. Add `?v=<revision>` with the scene's current revision and they keep it for a year
+- Any signed-in user's dashboard gets the revisions from the websocket subscription `scene_lighting/images/subscribe`, at once and again after a change
 - The learned sizes share a budget of 16 million pixels per scene. A size that does not fit renders on its first request
